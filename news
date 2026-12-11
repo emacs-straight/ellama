@@ -1,4 +1,13 @@
-1 Version 1.34.1
+1 Version 1.34.2
+════════════════
+
+  • Fix wording in the `ellama-eval-guarded-join' prompt of the manual
+    evaluation edit suite. The task said "reject" where it should say
+    "skip", so it now accurately describes skipping nil and non-list
+    items.
+
+
+2 Version 1.34.1
 ════════════════
 
   • Include Git recovery evidence in the decision model's request for
@@ -9,7 +18,7 @@
     the manual evaluation.
 
 
-2 Version 1.34.0
+3 Version 1.34.0
 ════════════════
 
   • Add an optional decision model for irreversible tool calls. Set
@@ -36,7 +45,7 @@
     executing fixture commands.
 
 
-3 Version 1.33.2
+4 Version 1.33.2
 ════════════════
 
   • Fix file reads when a path uses ordinary spaces in place of
@@ -48,14 +57,14 @@
     paths.
 
 
-4 Version 1.33.1
+5 Version 1.33.1
 ════════════════
 
   • Fix `json-end-of-file' errors when displaying empty tool results or
     incomplete JSON text, allowing conversations to continue.
 
 
-5 Version 1.33.0
+6 Version 1.33.0
 ════════════════
 
   • Add `session_file' tool to expose the current session transcript as
@@ -91,19 +100,5 @@
     mode.
 
   • Add configuration to pin manual generation to Emacs 30.1 in CI, and
-    let CI regenerate the committed manual on each build.
-
-
-6 Version 1.32.3
-════════════════
-
-  • Use `start-file-process' for tool subprocesses so commands can run
-    in remote TRAMP directories.
-
-
-7 Version 1.32.2
-════════════════
-
-  • Add Emacs 31.1 to the MELPA and ERT CI matrices so new compiler
-    warnings are
+    let CI
   …  …
