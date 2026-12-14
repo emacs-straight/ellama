@@ -1,4 +1,30 @@
-1 Version 1.34.2
+1 Version 1.35.0
+════════════════
+
+  • Use OpenAI-compatible chat models for irreversible-action decisions
+    with `make-ellama-tools-structured-decision-provider'. The response
+    includes a short explanation and a probability. Ellama applies the
+    configured policy when the model abstains or returns an invalid
+    response.
+  • Decide more shell operations locally. Ellama follows short-circuit
+    command lists, detects reachable hard resets and Git pushes, and
+    checks file replacement in supported copies, redirections, and
+    stream commands. It rechecks file and recovery evidence before
+    execution where the decision depends on that evidence.
+  • Register known MCP effects by tool identity through
+    `ellama-tools-irreversible-tool-effects'. Contracts cover local
+    copies and batch writes, publication, transfers, and SQLite
+    transactions, including named savepoints.
+  • Give the decision model more specific questions about overwritten
+    contents, scripts with unavailable source, public events, and writes
+    that survive a SQL transaction.
+  • Document structured decisions in Emacs and add manual evaluations
+    for chat providers and registered MCP contracts.
+  • Fix the package compilation order so the structured decision adapter
+    builds after its DLP dependency.
+
+
+2 Version 1.34.2
 ════════════════
 
   • Fix wording in the `ellama-eval-guarded-join' prompt of the manual
@@ -7,7 +33,7 @@
     items.
 
 
-2 Version 1.34.1
+3 Version 1.34.1
 ════════════════
 
   • Include Git recovery evidence in the decision model's request for
@@ -18,7 +44,7 @@
     the manual evaluation.
 
 
-3 Version 1.34.0
+4 Version 1.34.0
 ════════════════
 
   • Add an optional decision model for irreversible tool calls. Set
@@ -45,7 +71,7 @@
     executing fixture commands.
 
 
-4 Version 1.33.2
+5 Version 1.33.2
 ════════════════
 
   • Fix file reads when a path uses ordinary spaces in place of
@@ -57,14 +83,14 @@
     paths.
 
 
-5 Version 1.33.1
+6 Version 1.33.1
 ════════════════
 
   • Fix `json-end-of-file' errors when displaying empty tool results or
     incomplete JSON text, allowing conversations to continue.
 
 
-6 Version 1.33.0
+7 Version 1.33.0
 ════════════════
 
   • Add `session_file' tool to expose the current session transcript as
@@ -72,33 +98,5 @@
     session context during execution.
 
   • Omit tool results from session compaction by default.  A new
-    configurable opt-in (controlled by a dedicated custom) allows
-    including tool results while keeping tool calls and arguments in the
-    compaction input, keeping the compaction summary lean by default.
-
-  • Integrate compacted tool-result recovery with the session
-    transcript: tool calls and arguments are kept in the compaction
-    summary so subagents can recover from compacted sessions, and
-    transcript reads continue to obey session result truncation (SRT)
-    policy.
-
-  • Fix the compacted tool-result recovery assertion to match the new
-    compaction behavior and add corresponding regression tests.
-
-  • Fix the compaction hint docstring width so hints display correctly
-    in the UI.
-
-  • Extend `ellama-eval--instrument-tool-spec' to trace asynchronous
-    tools whose first argument is a callback, and add a
-    `balanced-edit-hooks' hypothesis profile that validates edits
-    through a shell byte-compilation hook, surfaces hook failures to the
-    agent, and records edit-hook failure and recovery counts in the
-    evaluation summary.
-
-  • Add `ellama-eval' configuration for lexical-binding declarations in
-    eval fixture workspaces so all test fixtures run in lexical binding
-    mode.
-
-  • Add configuration to pin manual generation to Emacs 30.1 in CI, and
-    let CI
+    configurable
   …  …
