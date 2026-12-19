@@ -1,4 +1,39 @@
-1 Version 1.35.0
+1 Version 1.36.0
+════════════════
+
+  • Add `follow_up_task' so parent agents can send follow-up
+    instructions to an existing sub-agent session using its stable
+    `Subagent session_id' UID metadata, with automatic queueing if a
+    closing turn is still active.
+  • Harden autonomous shell and file safety:
+    • Add `ellama-tools-irreversible-shell-command-effects' so users can
+      declare trusted local CLI tools and subcommands (passed as
+      `trusted_local_cli' context to the decision model and fast-pathed
+      with read-only tail filters).
+    • Resolve symlinked temporary roots (`/tmp', `/var') cleanly for
+      session write tracking, hash post-save UTF-8 bytes, and fix UTF-8
+      decoding in `edit_file'.
+    • Inspect bounded, access-checked script contents for
+      session-created scripts, preserve arg-level DLP findings for
+      anti-evasion refusal hints, and add explicit
+      `ir-decision-unavailable' refusal guidance.
+    • Bound `pi-system-prompt-extraction' and `pi-output-format-forcing'
+      regexes against cross-line JSON false positives, add `lines_range'
+      warn parity with `read_file', and fix case-sensitivity and
+      CLI-slug false positives in the `env-exact-secret' heuristic.
+  • Avoid interactive Emacs reread prompts when external tools update
+    visited files on disk: `lines_range' and `count_lines' read via
+    temporary buffers, and edit/write helpers silently revert unmodified
+    stale buffers.
+  • Improve tool-error recovery with "Did you mean" suggestions on
+    unknown tool names, preserve timestamps and `truncate' symbols in
+    `output-budget-truncation' incidents, and guard post-save buffer
+    revert against major-mode errors.
+  • Strip `Subagent session_id' metadata in `ellama-eval' and update the
+    manual and documentation.
+
+
+2 Version 1.35.0
 ════════════════
 
   • Use OpenAI-compatible chat models for irreversible-action decisions
@@ -24,7 +59,7 @@
     builds after its DLP dependency.
 
 
-2 Version 1.34.2
+3 Version 1.34.2
 ════════════════
 
   • Fix wording in the `ellama-eval-guarded-join' prompt of the manual
@@ -33,7 +68,7 @@
     items.
 
 
-3 Version 1.34.1
+4 Version 1.34.1
 ════════════════
 
   • Include Git recovery evidence in the decision model's request for
@@ -44,7 +79,7 @@
     the manual evaluation.
 
 
-4 Version 1.34.0
+5 Version 1.34.0
 ════════════════
 
   • Add an optional decision model for irreversible tool calls. Set
@@ -54,49 +89,5 @@
     `llm' 0.33.0 or later.
   • Check known effects locally, including direct file removals, hard
     Git resets, and shell output that would erase an existing file. For
-    supported shell writes with several destinations, Ellama checks each
-    destination and can settle the call without the model.
-  • Verify file recovery using a matching Git version, a version written
-    by the active session, or a backup that session created. Ellama
-    rechecks the evidence before the write. With `srt' enabled, Git
-    reads follow the same sandbox policy as the tool call.
-  • Add `trash_files' for recoverable removals and `backup_file' for
-    saving a copy before an edit. The trash backend is configurable, and
-    refusals can point to the trash or a backup where appropriate.
-  • Scan nested argument keys locally and withhold the decision request
-    when a key contains a secret. An incomplete scan or a failed
-    decision request follows the configured irreversible-action policy.
-  • Add manual evaluations for irreversible verdicts and Git
-    recovery. The suites run on demand and report results without
-    executing fixture commands.
-
-
-5 Version 1.33.2
-════════════════
-
-  • Fix file reads when a path uses ordinary spaces in place of
-    nonbreaking spaces, as can happen with macOS screenshot names. If
-    the exact path is missing, `read_file', `grep_in_file',
-    `lines_range', and `count_lines' can use a unique match in the same
-    directory.
-  • Read `srt' settings as UTF-8 so sandbox rules can contain Unicode
-    paths.
-
-
-6 Version 1.33.1
-════════════════
-
-  • Fix `json-end-of-file' errors when displaying empty tool results or
-    incomplete JSON text, allowing conversations to continue.
-
-
-7 Version 1.33.0
-════════════════
-
-  • Add `session_file' tool to expose the current session transcript as
-    a file, allowing history-aware subagents to read and recover past
-    session context during execution.
-
-  • Omit tool results from session compaction by default.  A new
-    configurable
+    supported shell writes
   …  …
