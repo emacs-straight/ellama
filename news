@@ -1,4 +1,57 @@
-1 Version 1.36.1
+1 Version 1.37.0
+════════════════
+
+  • Add built-in file and embedded secret detection
+    (`ellama-tools-dlp-scan-file-secrets', enabled by default) and
+    opt-in structured PII detection (`ellama-tools-dlp-scan-pii') to
+    tool DLP. Regex rules now support `:validator' predicates and
+    `:match-group' so labels such as `Phone:' or `SWIFT/BIC:' stay
+    intact while only the matched value is redacted.  Covered patterns
+    include private keys, cloud and VCS tokens, JWTs, bearer and URI
+    credentials, CLI flags, validated credential assignments, emails,
+    credit cards (Luhn), IBANs (MOD-97), SWIFT/BIC codes, phone numbers,
+    US SSNs, Italian and Nordic national IDs, IP addresses, labeled
+    financial codes, and salutation names.
+  • Add opt-in outbound prompt and context scanning
+    (`ellama-tools-dlp-scan-prompts', fail-closed by default via
+    `ellama-tools-dlp-prompt-fail-open') wired into `ellama-stream',
+    `ellama-get-name', and `ellama-generate-name-by-reasoning-llm',
+    along with `ellama-tools-dlp-enable-privacy-profile' to turn on
+    strict privacy settings in one call.
+  • Add a four-stage DLP decision-model sieve
+    (`ellama-tools-dlp-decision-provider' and optional local
+    `ellama-tools-dlp-decision-redactor-provider'). After Stage-1
+    deterministic redaction, Stage 2 runs five focused boolean questions
+    (`person_names', `postal_addresses', `personal_ids_records',
+    `secrets_credentials', and `exfiltration_injection') on residual
+    text in one `llm-decide' call. When redactable categories trigger on
+    `output' or `prompt' scans, Stage 3 extracts verbatim spans with
+    strict schema enums and a token cap
+    (`ellama-tools-dlp-decision-redactor-max-tokens') without falling
+    back to `ellama-provider' or breaking JSON, and Stage 4 re-verifies
+    with `ellama-tools-dlp-decision-verify-threshold' before failing
+    closed to `block'.
+  • Extend `ellama-tools-structured-decision-provider' in
+    `ellama-tools-structured-decision.el' to handle arbitrary
+    multi-question `llm-decide' calls via a strict
+    `multi_boolean_decision' JSON schema while leaving the single
+    `irreversible' wire format unchanged. A single local
+    OpenAI-compatible model can now serve both Stage 2/4 decisions and
+    Stage 3 span redaction without loading two models into memory.
+  • Tighten DLP LLM classifier and prompt-injection rules: add explicit
+    `risk' enums to `ellama-tools-dlp--llm-response-format', allow
+    `prompt' in `ellama-tools-dlp-llm-directions', broaden
+    prompt-injection override and coercion patterns, and scope built-in
+    file-read `warn' overrides to prompt-injection findings
+    (`:when-prompt-injection t').
+  • Add an offline DLP evaluation harness under `eval/dlp/' with oracle
+    self-tests, a 593-case deterministic benchmark generator, paired
+    regression checks, interactive HTML error-map heatmaps, manual
+    live-model runners, and deterministic CI gates (`make gate-dlp' on
+    pull requests and `make eval-dlp-benchmark' nightly).
+
+
+2 Version 1.36.1
 ════════════════
 
   • Fix sub-agent tool delegation and ownership
@@ -19,64 +72,5 @@
     `:findings' on `warn' and `warn-strong' decisions, and cover
     `ir-shell-git-reset-hard' and secret-exfiltration blocks.
   • Refresh session-write provenance after successful `after' edit shell
-    hooks, prefer `buffer-file-coding-system' when hashing saved bytes,
-    and mark newly written files as read in the current session.
-  • Align safety and error handling across companion tools: check SRT
-    `denyRead' before filesystem probes in `grep' and
-    `task_from_template', match `grep' and `grep_in_file' to the `warn'
-    output policy used by `read_file' and `lines_range', honor
-    `ellama-tools-dlp-safe-read-file-regexps' and
-    `ellama-tools-dlp-output-warn-behavior' in `task_from_template', and
-    pass `:trusted-local-cli' metadata for `task_from_template' and
-    `follow_up_task'.
-  • Return clean error messages from `edit_file' when the target path is
-    missing or a directory, classify sandbox and environment blockers
-    separately in sub-agent tool errors so workers report them instead
-    of retrying, and strip read-only stdout pipe tails (while fixing
-    nullable `:dir' handling) in
-    `ellama-tools--shell-script-observation'.
-
-
-2 Version 1.36.0
-════════════════
-
-  • Add `follow_up_task' so parent agents can send follow-up
-    instructions to an existing sub-agent session using its stable
-    `Subagent session_id' UID metadata, with automatic queueing if a
-    closing turn is still active.
-  • Harden autonomous shell and file safety:
-    • Add `ellama-tools-irreversible-shell-command-effects' so users can
-      declare trusted local CLI tools and subcommands (passed as
-      `trusted_local_cli' context to the decision model and fast-pathed
-      with read-only tail filters).
-    • Resolve symlinked temporary roots (`/tmp', `/var') cleanly for
-      session write tracking, hash post-save UTF-8 bytes, and fix UTF-8
-      decoding in `edit_file'.
-    • Inspect bounded, access-checked script contents for
-      session-created scripts, preserve arg-level DLP findings for
-      anti-evasion refusal hints, and add explicit
-      `ir-decision-unavailable' refusal guidance.
-    • Bound `pi-system-prompt-extraction' and `pi-output-format-forcing'
-      regexes against cross-line JSON false positives, add `lines_range'
-      warn parity with `read_file', and fix case-sensitivity and
-      CLI-slug false positives in the `env-exact-secret' heuristic.
-  • Avoid interactive Emacs reread prompts when external tools update
-    visited files on disk: `lines_range' and `count_lines' read via
-    temporary buffers, and edit/write helpers silently revert unmodified
-    stale buffers.
-  • Improve tool-error recovery with "Did you mean" suggestions on
-    unknown tool names, preserve timestamps and `truncate' symbols in
-    `output-budget-truncation' incidents, and guard post-save buffer
-    revert against major-mode errors.
-  • Strip `Subagent session_id' metadata in `ellama-eval' and update the
-    manual and documentation.
-
-
-3 Version 1.35.0
-════════════════
-
-  • Use OpenAI-compatible chat models for irreversible-action decisions
-    with `make-ellama-tools-structured-decision-provider'. The response
-    includes a short explanation and a probability. Ellama applies the
-    configured policy when
+    hooks,
   …  …
