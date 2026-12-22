@@ -28,9 +28,14 @@
 (require 'cl-lib)
 (require 'json)
 (require 'llm)
+(require 'llm-provider-utils nil t)
 (require 'project nil t)
+(require 'subr-x)
+(require 'url-parse)
 
 (declare-function ellama-get-first-ollama-chat-model "ellama" ())
+(declare-function ellama-session-provider "ellama" (session))
+(declare-function ellama-tools--active-session "ellama-tools" ())
 (declare-function llm-capabilities "llm" (provider))
 (declare-function llm-chat "llm" (provider prompt &optional multi-output))
 (declare-function llm-decide "llm" (provider questions state))
@@ -38,6 +43,23 @@
 (declare-function llm-decision-bool-p "llm" (object))
 (declare-function llm-decision-bool-confidence "llm" (object))
 (declare-function llm-make-chat-prompt "llm" (prompt &rest args))
+(declare-function llm-standard-chat-provider-p "ext:llm-provider-utils" (object))
+(declare-function llm-standard-chat-provider-default-chat-non-standard-params
+                  "ext:llm-provider-utils" (provider))
+(declare-function (setf llm-standard-chat-provider-default-chat-non-standard-params)
+                  "ext:llm-provider-utils" (value provider))
+(declare-function llm-gemini-chat-model "ext:llm-gemini" (provider))
+(declare-function llm-gemini-p "ext:llm-gemini" (object))
+(declare-function llm-google-p "ext:llm-vertex" (object))
+(declare-function llm-model-capabilities "ext:llm-models" (model))
+(declare-function llm-model-symbol "ext:llm-models" (model))
+(declare-function llm-models-match "ext:llm-models" (name))
+(declare-function llm-ollama-chat-model "ext:llm-ollama" (provider))
+(declare-function llm-ollama-p "ext:llm-ollama" (object))
+(declare-function llm-openai-compatible-p "ext:llm-openai" (object))
+(declare-function llm-openai-compatible-url "ext:llm-openai" (provider))
+(declare-function llm-vertex-chat-model "ext:llm-vertex" (provider))
+(declare-function llm-vertex-p "ext:llm-vertex" (object))
 
 (defvar ellama-extraction-provider)
 (defvar ellama-provider)
@@ -570,15 +592,25 @@ EXTRA-CHARS is a list of additional disallowed adjacent characters."
 
 (defconst ellama-tools-dlp--person-name-stopwords
   '("admin" "all" "author" "beispiel" "client" "customer" "damen" "example"
-    "firma" "geehrte" "geehrten" "geehrter" "herren" "herrn" "hier" "keine"
-    "kunde" "kundin" "madam" "muster" "n/a" "nicht" "noch" "none" "null"
-    "offen" "open" "pending" "please" "sehr" "sir" "support" "tbd" "team"
-    "test" "unbekannt" "unknown" "user")
+    "firma" "freundlichen" "geehrte" "geehrten" "geehrter" "gruessen"
+    "grüßen" "herren" "herrn" "hier" "keine" "kunde" "kundin" "madam" "mit"
+    "muster" "n/a" "nicht" "noch" "none" "null" "offen" "open" "pending"
+    "please" "sehr" "sir" "support" "tbd" "team" "test" "unbekannt"
+    "unknown" "user")
   "Lowercased status or generic words excluded from person-name matches.")
 
 (defconst ellama-tools-dlp--person-title-tokens
-  '("dr" "frau" "herr" "herrn" "mr" "mrs" "ms" "prof")
+  '("dr" "fam" "familie" "frau" "herr" "herrn" "mr" "mrs" "ms" "prof")
   "Lowercased honorific prefixes stripped when validating person names.")
+
+(defun ellama-tools-dlp--de-vat-valid-p (match-text text start end)
+  "Return non-nil when MATCH-TEXT at START..END in TEXT is a German VAT ID."
+  (when (ellama-tools-dlp--token-boundary-p text start end '(?_ ?-))
+    (let ((compact (replace-regexp-in-string "[ \t-]+" "" match-text)))
+      (and (= (length compact) 11)
+           (string-prefix-p "DE" compact)
+           (string-match-p "\\`DE[0-9]\\{9\\}\\'" compact)
+           (not (string-match-p "\\`DE\\([0-9]\\)\\1+\\'" compact))))))
 
 (defun ellama-tools-dlp--person-name-valid-p (match-text text _start end)
   "Return non-nil when MATCH-TEXT ending at END in TEXT is a person name."
@@ -981,6 +1013,30 @@ EXTRA-CHARS is a list of additional disallowed adjacent characters."
            :case-fold nil
            :validator 'ellama-tools-dlp--nordic-id-valid-p
            :severity 'high)
+     (list :id "pii-de-steuernummer"
+           :pattern
+           (concat
+            "\\b\\(?:Steuernummer\\|Steuer-?Nr\\.?\\|St\\.?-?Nr\\.?\\)"
+            "\\(?:[ \t]*:[ \t]*\\|[ \t]+\\(?:lautet\\|ist\\)[ \t]+\\)"
+            "\\([0-9]\\{13\\}\\|[0-9]\\{5\\}[/ -][0-9]\\{5\\}\\|"
+            "[0-9]\\{2,4\\}[/ ][0-9]\\{3,4\\}[/ ][0-9]\\{4,5\\}\\)\\b")
+           :case-fold t
+           :match-group 1
+           :severity 'high)
+     (list :id "pii-de-tax-id"
+           :pattern
+           (concat
+            "\\b\\(?:Steuer-?ID\\|Steueridentifikationsnummer\\|IdNr\\.?\\)"
+            "\\(?:[ \t]*:[ \t]*\\|[ \t]+\\(?:lautet\\|ist\\)[ \t]+\\)"
+            "\\([0-9]\\(?:[ \t-]?[0-9]\\)\\{10\\}\\)\\b")
+           :case-fold t
+           :match-group 1
+           :severity 'high)
+     (list :id "pii-de-vat-id"
+           :pattern "\\bDE[ \t-]?[0-9]\\{9\\}\\b"
+           :case-fold nil
+           :validator 'ellama-tools-dlp--de-vat-valid-p
+           :severity 'medium)
      (list :id "pii-ipv6"
            :pattern "\\(?:[0-9a-fA-F]\\{1,4\\}:\\)\\{7\\}[0-9a-fA-F]\\{1,4\\}"
            :case-fold nil
@@ -1034,6 +1090,18 @@ EXTRA-CHARS is a list of additional disallowed adjacent characters."
             "\\(?:Herrn?\\|Frau\\|Mr\\.\\|Mrs\\.\\|Ms\\.\\)[ \t]+"
             "\\(?:\\(?:Prof\\.[ \t]+\\)?Dr\\.[ \t]+\\)?\\)"
             "\\(" name-word "\\(?:[ \t]+" name-word "\\)\\{0,3\\}\\)")
+           :case-fold nil
+           :match-group 1
+           :validator 'ellama-tools-dlp--person-name-valid-p
+           :severity 'medium)
+     (list :id "pii-person-din5008"
+           :pattern
+           (concat
+            "\\(?:^\\|\r?\n\\)[ \t]*\\(?:Herrn?\\|Frau\\|Familie\\|Fam\\.\\|"
+            "Mr\\.\\|Mrs\\.\\|Ms\\.\\|г-н\\|г-жа\\)[ \t]*\r?\n[ \t]*"
+            "\\(\\(?:\\(?:Prof\\.[ \t]+\\)?Dr\\.[ \t]+\\)?"
+            name-word "[ \t]+" name-word "\\(?:[ \t]+" name-word "\\)\\{0,2\\}\\)"
+            "[ \t]*\\(?:\r?\n\\|\\'\\)")
            :case-fold nil
            :match-group 1
            :validator 'ellama-tools-dlp--person-name-valid-p
@@ -1220,9 +1288,11 @@ to `warn-strong' in monitor mode."
 
 (defcustom ellama-tools-irreversible-decision-provider nil
   "Optional decision provider for irreversible tool input checks.
-Use nil to keep the local checks only.  Use llm 0.33.0 or later
-with a provider that supports `llm-decide'.  For a chat model with JSON
-Schema output, use `make-ellama-tools-structured-decision-provider'.
+Use nil to keep the local checks only.  Can be an `llm' provider that
+supports `llm-decide' (llm 0.33.0 or later) or a function returning a
+provider or nil; when the function accepts an argument, it receives the
+active session provider (or `ellama-provider').  For a chat model with
+JSON Schema output, use `make-ellama-tools-structured-decision-provider'.
 The request contains tool metadata and argument names and values.
 It omits chat history and tool definitions.
 A positive verdict or failed request uses the irreversible policy.
@@ -1360,7 +1430,10 @@ allowlist while `ellama-tools-dlp-mode' stays in `monitor'."
 
 (defcustom ellama-tools-dlp-llm-provider nil
   "Provider used for isolated LLM safety checks.
-When nil, fall back to extraction provider, then default provider, then the
+Can be an `llm' provider or a function returning a provider or nil; when
+the function accepts an argument, it receives the active session
+provider (or `ellama-provider').  When nil or when the function returns
+nil, fall back to extraction provider, then default provider, then the
 first available Ollama chat model."
   :type 'sexp
   :group 'ellama-tools-dlp)
@@ -1374,10 +1447,13 @@ first available Ollama chat model."
 
 (defcustom ellama-tools-dlp-decision-provider nil
   "Optional System One (`llm-decide') provider for the DLP sieve stage.
-When non-nil, payloads that survive deterministic rules (including the
-already-redacted residual text after Stage 1 redaction) are checked with a
-single multi-question `llm-decide' call for residual personal data,
-credentials, and exfiltration instructions."
+Can be an `llm' decision provider or a function returning a provider or
+nil; when the function accepts an argument, it receives the active session
+provider (or `ellama-provider').  When non-nil, payloads that survive
+deterministic rules (including the already-redacted residual text after
+Stage 1 redaction) are checked with a single multi-question `llm-decide'
+call for residual personal data, credentials, and exfiltration
+instructions."
   :type 'sexp
   :group 'ellama-tools-dlp)
 
@@ -1408,15 +1484,17 @@ positives and zero latency on clean payloads."
 
 (defcustom ellama-tools-dlp-decision-redactor-provider nil
   "Optional local chat LLM provider for Stage-3 hint-guided sieve redaction.
-When non-nil and Stage 2 (`ellama-tools-dlp-decision-provider') detects
-residual personal names, postal addresses, personal IDs/records, or
-credentials in a redactable direction (`output' or `prompt'), Ellama asks
-this provider to extract exact verbatim substrings to redact, replaces
-grounded matches deterministically, and re-verifies the residual with
-Stage 2 before allowing the redacted payload.  Never falls back to
-`ellama-provider'; configure only a trusted local model.  Exfiltration and
-prompt-injection hits, `input' direction, or any failure still fail closed
-to `block'."
+Can be an `llm' chat provider or a function returning a provider or nil;
+when the function accepts an argument, it receives the active session
+provider (or `ellama-provider').  When non-nil and Stage 2
+\(`ellama-tools-dlp-decision-provider') detects residual personal names,
+postal addresses, personal IDs/records, or credentials in a redactable
+direction (`output' or `prompt'), Ellama asks this provider to extract
+exact verbatim substrings to redact, replaces grounded matches
+deterministically, and re-verifies the residual with Stage 2 before
+allowing the redacted payload.  Never falls back to `ellama-provider';
+configure only a trusted local model.  Exfiltration and prompt-injection
+hits, `input' direction, or any failure still fail closed to `block'."
   :type 'sexp
   :group 'ellama-tools-dlp)
 
@@ -1432,6 +1510,28 @@ Zero disables Stage-3 redaction and escalates directly to `block'."
   "Maximum completion tokens requested from the Stage-3 sieve redactor.
 Bounds greedy JSON-schema decoding so small local models cannot enter
 unbounded repetition loops while still fitting dense multi-entity tables."
+  :type 'natnum
+  :group 'ellama-tools-dlp)
+
+(defcustom ellama-tools-dlp-decision-redactor-chunk-size 1800
+  "Maximum characters per chunk sent to the Stage-3 sieve redactor.
+Payloads at or below this length run in a single call.  Longer payloads
+are split on line or word boundaries with overlapping windows so small
+local models keep high recall without exceeding prefill memory limits.
+Zero disables chunking."
+  :type 'natnum
+  :group 'ellama-tools-dlp)
+
+(defcustom ellama-tools-dlp-decision-redactor-chunk-overlap 200
+  "Overlap in characters between consecutive Stage-3 redactor chunks.
+Capped internally to one third of the configured chunk size."
+  :type 'natnum
+  :group 'ellama-tools-dlp)
+
+(defcustom ellama-tools-dlp-decision-redactor-max-chunks 16
+  "Maximum number of Stage-3 redactor chunks allowed per pass.
+Payloads requiring more chunks fail closed to `block' rather than
+skipping the tail of the document."
   :type 'natnum
   :group 'ellama-tools-dlp)
 
@@ -1785,9 +1885,127 @@ RECOVERABLE-INPUT marks a built-in tool with a recoverable operation."
   (and (fboundp 'llm-chat)
        (fboundp 'llm-make-chat-prompt)))
 
+(defun ellama-tools-dlp--local-host-p (host)
+  "Return non-nil when HOST refers to a local or private-network address."
+  (when (stringp host)
+    (let ((normalized (downcase (string-trim host "\\[" "\\]"))))
+      (and (> (length normalized) 0)
+           (or (member normalized '("localhost" "::1" "0.0.0.0"))
+               (string-prefix-p "127." normalized)
+               (string-prefix-p "10." normalized)
+               (string-prefix-p "192.168." normalized)
+               (string-match-p
+                "\\`172\\.\\(?:1[6-9]\\|2[0-9]\\|3[0-1]\\)\\." normalized)
+               (string-match-p
+                "\\`f\\(?:[cd][0-9a-f][0-9a-f]\\|e[89ab][0-9a-f]\\):"
+                normalized)
+               (string-suffix-p ".local" normalized)
+               (string-suffix-p ".localhost" normalized)
+               (not (string-match-p "\\." normalized)))))))
+
+(defun ellama-tools-dlp--local-openai-compatible-p (provider)
+  "Return non-nil when PROVIDER is a local OpenAI-compatible chat provider."
+  (when (and provider
+             (fboundp 'llm-openai-compatible-p)
+             (llm-openai-compatible-p provider))
+    (let ((type (type-of provider)))
+      (cond
+       ((eq type 'llm-openai-compatible)
+        (when-let* ((url (and (fboundp 'llm-openai-compatible-url)
+                              (llm-openai-compatible-url provider)))
+                    ((stringp url))
+                    (host (url-host (url-generic-parse-url url))))
+          (ellama-tools-dlp--local-host-p host)))
+       ((memq type '(llm-llamacpp llm-gpt4all))
+        (let ((host (or (when-let* ((offset
+                                     (condition-case nil
+                                         (cl-struct-slot-offset type 'host)
+                                       (error nil))))
+                          (aref provider offset))
+                        "localhost")))
+          (ellama-tools-dlp--local-host-p host)))))))
+
+(defun ellama-tools-dlp--provider-supports-no-reasoning-p (provider)
+  "Return non-nil when PROVIDER safely accepts `:reasoning none'."
+  (when provider
+    (cond
+     ;; `llm-ollama' errors in llm 0.34.x when `:reasoning' is set for a
+     ;; model unknown to `llm-models-match', and does not list `reasoning'
+     ;; in `llm-capabilities'.
+     ((and (fboundp 'llm-ollama-p) (llm-ollama-p provider))
+      (when-let* ((chat-model (and (fboundp 'llm-ollama-chat-model)
+                                   (llm-ollama-chat-model provider)))
+                  (model (and (fboundp 'llm-models-match)
+                              (llm-models-match chat-model))))
+        (and (fboundp 'llm-model-capabilities)
+             (memq 'reasoning (llm-model-capabilities model)))))
+     ;; `llm-vertex' / `llm-gemini' warns for models that cannot disable
+     ;; reasoning (`gemini-2.5-pro', `gemini-3-pro').
+     ((and (fboundp 'llm-google-p) (llm-google-p provider))
+      (when (and (fboundp 'llm-capabilities)
+                 (memq 'reasoning (llm-capabilities provider)))
+        (let* ((chat-model
+                (cond
+                 ((and (fboundp 'llm-gemini-p) (llm-gemini-p provider)
+                       (fboundp 'llm-gemini-chat-model))
+                  (llm-gemini-chat-model provider))
+                 ((and (fboundp 'llm-vertex-p) (llm-vertex-p provider)
+                       (fboundp 'llm-vertex-chat-model))
+                  (llm-vertex-chat-model provider))))
+               (model (and chat-model (fboundp 'llm-models-match)
+                           (llm-models-match chat-model))))
+          (not (and model (fboundp 'llm-model-symbol)
+                    (memq (llm-model-symbol model)
+                          '(gemini-2.5-pro gemini-3-pro)))))))
+     ((fboundp 'llm-capabilities)
+      (memq 'reasoning (llm-capabilities provider))))))
+
+(defun ellama-tools-dlp--provider-without-reasoning (&optional provider)
+  "Return a copy of PROVIDER configured without reasoning when supported.
+When PROVIDER is nil, use `ellama-provider'.  For local OpenAI-compatible
+providers, set `chat_template_kwargs.enable_thinking' to `:false' on a
+copy without mutating PROVIDER.  For other providers, return PROVIDER
+unchanged so callers can disable reasoning via `:reasoning none'."
+  (let ((provider (or provider (and (boundp 'ellama-provider) ellama-provider))))
+    (if (and (ellama-tools-dlp--local-openai-compatible-p provider)
+             (fboundp 'llm-standard-chat-provider-p)
+             (llm-standard-chat-provider-p provider))
+        (let* ((copy (copy-sequence provider))
+               (params
+                (copy-tree
+                 (llm-standard-chat-provider-default-chat-non-standard-params
+                  copy)))
+               (kwargs (copy-tree (alist-get 'chat_template_kwargs params))))
+          (setf (alist-get 'enable_thinking kwargs) :false)
+          (setf (alist-get 'chat_template_kwargs params) kwargs)
+          (setf (llm-standard-chat-provider-default-chat-non-standard-params
+                 copy)
+                params)
+          copy)
+      provider)))
+
+(defun ellama-tools-dlp--active-chat-provider ()
+  "Return the active session chat provider, or `ellama-provider'."
+  (or (when (and (fboundp 'ellama-tools--active-session)
+                 (fboundp 'ellama-session-provider))
+        (when-let* ((session (ellama-tools--active-session)))
+          (ellama-session-provider session)))
+      (and (boundp 'ellama-provider) ellama-provider)))
+
+(defun ellama-tools-dlp--resolve-provider (provider)
+  "Resolve PROVIDER, calling it when it is a function.
+When PROVIDER is a function, call it with the active chat provider if it
+accepts an argument, or with no arguments otherwise."
+  (if (functionp provider)
+      (let ((max-args (cdr (func-arity provider))))
+        (if (and (integerp max-args) (= max-args 0))
+            (funcall provider)
+          (funcall provider (ellama-tools-dlp--active-chat-provider))))
+    provider))
+
 (defun ellama-tools-dlp--llm-provider ()
   "Return provider used for isolated LLM safety check."
-  (or ellama-tools-dlp-llm-provider
+  (or (ellama-tools-dlp--resolve-provider ellama-tools-dlp-llm-provider)
       (and (boundp 'ellama-extraction-provider)
            ellama-extraction-provider)
       (and (boundp 'ellama-provider)
@@ -2718,6 +2936,220 @@ The caller establishes autocommit at entry and confines writes to SQLite."
               (setcdr (car frames) t))))))
       (when (and statements (not frames)) 'safe))))
 
+(defconst ellama-tools-dlp--pdf-kern-split-regexp
+  "\\([A-ZÄÖÜ]\\) \\([A-ZÄÖÜ][A-ZÄÖÜ0-9]+\\.?\\)"
+  "Regexp matching single-letter PDF kerning splits in uppercase words.")
+
+(defconst ellama-tools-dlp--person-name-rule-ids
+  '("pii-person-salutation" "pii-person-labeled" "pii-person-din5008")
+  "Rule IDs whose matches seed document-wide person-name coreference.")
+
+(defconst ellama-tools-dlp--address-unit-line-regexp
+  (concat
+   "\\`\\(?:"
+   "[0-9]\\{1,2\\}\\.?[ \t]*\\(?:Etage\\|OG\\|UG\\|DG\\|Stock\\(?:werk\\)?\\|"
+   "Floor\\|Fl\\.?\\)\\|"
+   "\\(?:EG\\|HH\\|VH\\|SF\\|Aufgang\\|Eingang\\|Haus\\|Stiege\\|Trakt\\|"
+   "Flügel\\|Hinterhaus\\|Vorderhaus\\|Seitenflügel\\|Whg\\.?\\|Wohnung\\|"
+   "Apt\\.?\\|Apartment\\|Suite\\|Ste\\.?\\|Unit\\|Zimmer\\|Zi\\.?\\|"
+   "App\\.?\\|c/o\\)\\(?:[ \t.,:-]+[[:alnum:].,/-]+\\)*\\)"
+   "\\(?:[ \t,.;:-]*\\(?:links\\|rechts\\|mitte\\|li\\.?\\|re\\.?\\|mi\\.?\\|"
+   "vorne\\|hinten\\|lks\\.?\\|[A-Za-z0-9]\\{1,4\\}\\)\\)?\\'")
+  "Regexp matching standalone floor or apartment unit qualifier lines.")
+
+(defun ellama-tools-dlp--letter-char-p (ch)
+  "Return non-nil when character CH is a Unicode letter."
+  (and (characterp ch)
+       (memq (get-char-code-property ch 'general-category)
+             '(Lu Ll Lt Lm Lo))))
+
+(defun ellama-tools-dlp--word-char-p (ch)
+  "Return non-nil when character CH is a Unicode letter, digit, or underscore."
+  (and (characterp ch)
+       (or (ellama-tools-dlp--letter-char-p ch)
+           (and (>= ch ?0) (<= ch ?9))
+           (eq ch ?_))))
+
+(defun ellama-tools-dlp--dekern-with-map (text)
+  "Remove PDF kerning spaces from uppercase words in TEXT with an index map.
+Return (SHADOW . INDEX-MAP) where INDEX-MAP is a vector mapping shadow
+offsets back to TEXT offsets, or nil when TEXT has no kerning splits."
+  (let ((case-fold-search nil)
+        (pos 0)
+        (len (length text))
+        (drop (make-hash-table :test 'eql))
+        (found nil))
+    (save-match-data
+      (while (and (< pos len)
+                  (string-match ellama-tools-dlp--pdf-kern-split-regexp text pos))
+        (let ((mstart (match-beginning 0))
+              (mend (match-end 0)))
+          (when (or (= mstart 0)
+                    (not (ellama-tools-dlp--letter-char-p (aref text (1- mstart)))))
+            (puthash (1+ mstart) t drop)
+            (setq found t))
+          (setq pos (if (= mstart mend) (1+ mend) mend)))))
+    (when found
+      (let* ((out-len (- len (hash-table-count drop)))
+             (chars (make-string out-len 0))
+             (index-map (make-vector out-len 0))
+             (out-i 0))
+        (dotimes (i len)
+          (unless (gethash i drop)
+            (aset chars out-i (aref text i))
+            (aset index-map out-i i)
+            (setq out-i (1+ out-i))))
+        (cons chars index-map)))))
+
+(defun ellama-tools-dlp--finding-ranges (findings)
+  "Return list of (START . END) pairs for matched spans in FINDINGS."
+  (let (ranges)
+    (dolist (f findings)
+      (let ((s (plist-get f :match-start))
+            (e (plist-get f :match-end)))
+        (when (and (integerp s) (integerp e) (< s e))
+          (push (cons s e) ranges))))
+    ranges))
+
+(defun ellama-tools-dlp--expand-iban-account-findings (text findings)
+  "Return extra findings for account numbers derived from DE IBANs in FINDINGS.
+Search TEXT for bare occurrences of each derived 10-digit account number."
+  (let ((accounts nil)
+        (occupied (append (ellama-tools-dlp--decision-redactor-placeholder-ranges text)
+                          (ellama-tools-dlp--finding-ranges findings)))
+        (extras nil))
+    (dolist (f findings)
+      (when (equal (plist-get f :rule-id) "pii-iban")
+        (let ((s (plist-get f :match-start))
+              (e (plist-get f :match-end)))
+          (when (and (integerp s) (integerp e) (< s e))
+            (let ((compact (upcase (replace-regexp-in-string
+                                    "[ \t-]+" "" (substring text s e)))))
+              (when (and (= (length compact) 22)
+                         (string-prefix-p "DE" compact)
+                         (string-match-p "\\`DE[0-9]\\{20\\}\\'" compact))
+                (let* ((acct-full (substring compact 12 22))
+                       (acct-trim (string-trim-left acct-full "0")))
+                  (cl-pushnew acct-full accounts :test #'equal)
+                  (when (>= (length acct-trim) 7)
+                    (cl-pushnew acct-trim accounts :test #'equal)))))))))
+    (when accounts
+      (let ((len (length text)))
+        (dolist (acct (sort accounts (lambda (a b) (> (length a) (length b)))))
+          (let ((pos 0)
+                (alen (length acct)))
+            (while (setq pos (string-search acct text pos))
+              (let* ((end (+ pos alen))
+                     (before (and (> pos 0) (aref text (1- pos))))
+                     (after (and (< end len) (aref text end))))
+                (when (and (or (null before) (< before ?0) (> before ?9))
+                           (or (null after) (< after ?0) (> after ?9))
+                           (not (ellama-tools-dlp--decision-redactor-overlaps-p
+                                 pos end occupied)))
+                  (push (cons pos end) occupied)
+                  (push (ellama-tools-dlp--make-finding
+                         :rule-id "pii-iban-derived-account"
+                         :detector 'regex
+                         :severity 'medium
+                         :match-start pos
+                         :match-end end)
+                        extras))
+                (setq pos end)))))))
+    (nreverse extras)))
+
+(defun ellama-tools-dlp--person-name-core-tokens (name)
+  "Return 2..4 validated core tokens from person NAME, or nil."
+  (when (and (stringp name)
+             (not (string-match-p "\\[REDACTED:" name))
+             (not (string-match-p "[0-9]" name)))
+    (let ((pos 0)
+          (len (length name))
+          (raw nil))
+      (save-match-data
+        (while (and (< pos len)
+                    (string-match "[[:alpha:]'’-]+" name pos))
+          (push (match-string 0 name) raw)
+          (setq pos (match-end 0))))
+      (let ((core (cl-remove-if
+                   (lambda (tok)
+                     (let ((clean (string-trim-right (downcase tok) "\\.")))
+                       (or (< (length clean) 2)
+                           (member clean ellama-tools-dlp--person-title-tokens))))
+                   (nreverse raw))))
+        (when (and (>= (length core) 2)
+                   (<= (length core) 4)
+                   (cl-every
+                    (lambda (tok)
+                      (not (member (downcase tok)
+                                   ellama-tools-dlp--person-name-stopwords)))
+                    core))
+          core)))))
+
+(defun ellama-tools-dlp--person-name-variant-regexps (tokens)
+  "Return regexps matching full-name orderings for core TOKENS."
+  (let ((orders (list (cons tokens nil))))
+    (cond
+     ((= (length tokens) 2)
+      (push (cons (list (nth 1 tokens) (nth 0 tokens)) t) orders))
+     ((= (length tokens) 3)
+      (push (cons (list (nth 2 tokens) (nth 0 tokens) (nth 1 tokens)) t) orders)
+      (push (cons (list (nth 1 tokens) (nth 2 tokens) (nth 0 tokens)) t) orders)))
+    (mapcar
+     (lambda (entry)
+       (let ((seq (car entry))
+             (allow-comma (cdr entry)))
+         (concat (regexp-quote (car seq))
+                 (if allow-comma "\\(?:[ \t]*,[ \t]*\\|[ \t]+\\)" "[ \t]+")
+                 (mapconcat #'regexp-quote (cdr seq) "[ \t]+"))))
+     (nreverse orders))))
+
+(defun ellama-tools-dlp--expand-person-name-coref-findings (text findings)
+  "Return extra findings for repeat/inverted mentions of person names in FINDINGS.
+Search TEXT case-insensitively with Unicode word boundaries."
+  (let ((token-sets nil)
+        (seen-keys (make-hash-table :test 'equal))
+        (occupied (append (ellama-tools-dlp--decision-redactor-placeholder-ranges text)
+                          (ellama-tools-dlp--finding-ranges findings)))
+        (extras nil))
+    (dolist (f findings)
+      (when (member (plist-get f :rule-id) ellama-tools-dlp--person-name-rule-ids)
+        (let ((s (plist-get f :match-start))
+              (e (plist-get f :match-end)))
+          (when (and (integerp s) (integerp e) (< s e))
+            (when-let* ((core (ellama-tools-dlp--person-name-core-tokens
+                               (substring text s e))))
+              (let ((key (mapcar #'downcase core)))
+                (unless (gethash key seen-keys)
+                  (puthash key t seen-keys)
+                  (push core token-sets))))))))
+    (when token-sets
+      (let ((len (length text))
+            (case-fold-search t))
+        (save-match-data
+          (dolist (tokens (nreverse token-sets))
+            (dolist (rx (ellama-tools-dlp--person-name-variant-regexps tokens))
+              (let ((pos 0))
+                (while (and (< pos len) (string-match rx text pos))
+                  (let* ((ms (match-beginning 0))
+                         (me (match-end 0))
+                         (before (and (> ms 0) (aref text (1- ms))))
+                         (after (and (< me len) (aref text me))))
+                    (when (and (< ms me)
+                               (or (null before) (not (ellama-tools-dlp--word-char-p before)))
+                               (or (null after) (not (ellama-tools-dlp--word-char-p after)))
+                               (not (ellama-tools-dlp--decision-redactor-overlaps-p
+                                     ms me occupied)))
+                      (push (cons ms me) occupied)
+                      (push (ellama-tools-dlp--make-finding
+                             :rule-id "pii-person-coref"
+                             :detector 'regex
+                             :severity 'medium
+                             :match-start ms
+                             :match-end me)
+                            extras))
+                    (setq pos (if (= ms me) (1+ me) me))))))))))
+    (nreverse extras)))
+
 (defun ellama-tools-dlp--detect-regex-findings
     (text context &optional rules ignored-builtins)
   "Return regex detector findings for TEXT in CONTEXT.
@@ -2747,6 +3179,38 @@ IGNORED-BUILTINS lists IDs of built-in irreversible rules to omit."
       (setq all-findings
             (nconc all-findings
                    (ellama-tools-dlp--regex-rule-findings text context rule))))
+    (when-let* ((dekerned (ellama-tools-dlp--dekern-with-map text)))
+      (let* ((shadow (car dekerned))
+             (index-map (cdr dekerned))
+             (seen (make-hash-table :test 'equal)))
+        (dolist (f all-findings)
+          (puthash (list (plist-get f :rule-id)
+                         (plist-get f :match-start)
+                         (plist-get f :match-end))
+                   t seen))
+        (dolist (rule selected-rules)
+          (unless (eq (plist-get rule :risk-class) 'irreversible)
+            (dolist (sf (ellama-tools-dlp--regex-rule-findings shadow context rule))
+              (let ((ss (plist-get sf :match-start))
+                    (se (plist-get sf :match-end)))
+                (when (and (integerp ss) (integerp se) (< ss se))
+                  (let* ((os (aref index-map ss))
+                         (oe (1+ (aref index-map (1- se))))
+                         (key (list (plist-get sf :rule-id) os oe)))
+                    (unless (gethash key seen)
+                      (puthash key t seen)
+                      (setq sf (plist-put (copy-sequence sf) :match-start os))
+                      (setq sf (plist-put sf :match-end oe))
+                      (setq all-findings (nconc all-findings (list sf))))))))))))
+    (when (and ellama-tools-dlp-scan-pii (null rules) all-findings)
+      (setq all-findings
+            (nconc all-findings
+                   (ellama-tools-dlp--expand-iban-account-findings
+                    text all-findings)))
+      (setq all-findings
+            (nconc all-findings
+                   (ellama-tools-dlp--expand-person-name-coref-findings
+                    text all-findings))))
     all-findings))
 
 (defun ellama-tools-dlp--shannon-entropy (text)
@@ -4067,74 +4531,79 @@ Errors contain no provider message or payload."
          ((when-let* ((observe (plist-get context :observe-effect))
                       (rule (funcall observe)))
             (list :status 'local :rule-id (unless (eq rule 'safe) rule))))
-         ((not ellama-tools-irreversible-decision-provider) nil)
-         ((plist-get context :sensitive-key)
-          (list :status 'error :error-type 'sensitive-key))
-         ((not (fboundp 'llm-decide))
-          (list :status 'error :error-type 'runtime-unavailable))
          (t
-          (let* ((outputs (plist-get context :shell-outputs))
-                 (sql-steps (plist-get context :sql-transaction-steps))
-                 (observe-deletion (plist-get context :shell-deletion-observation))
-                 (deletion (and observe-deletion (funcall observe-deletion)))
-                 (observe-script (plist-get context :shell-script-observation))
-                 (script (and observe-script (funcall observe-script)))
-                 (trusted-cli (plist-get context :trusted-local-cli))
-                 (call (list :tool (plist-get context :tool-name)
-                             :tool_identity (plist-get context :tool-identity)
-                             :arguments
-                             (vconcat
-                              (mapcar (lambda (arg)
-                                        (list :name (car arg) :value (cdr arg)))
-                                      (funcall argument-details)))))
-                 (base-call
-                  (cond (outputs (plist-put (copy-sequence call) :shell_outputs (vconcat outputs)))
-                        (deletion (plist-put (copy-sequence call) :shell_deletion deletion))
-                        (sql-steps (plist-put (copy-sequence call) :sql_transaction_steps (vconcat sql-steps)))
-                        (t call)))
-                 (base-call
-                  (if (and trusted-cli (> (length trusted-cli) 0))
-                      (let* ((with-cli (plist-put (copy-sequence base-call)
-                                                  :trusted_local_cli trusted-cli))
-                             (with-cli-state (json-serialize with-cli)))
-                        (if (<= (string-bytes with-cli-state)
-                                ellama-tools-irreversible-decision-max-scan-size)
-                            with-cli
-                          base-call))
-                    base-call))
-                 (base-state (json-serialize base-call))
-                 (script-state
-                  (when script
-                    (let ((candidate
-                           (json-serialize
-                            (plist-put (copy-sequence base-call)
-                                       :shell_script script))))
-                      (when (<= (string-bytes candidate)
-                                ellama-tools-irreversible-decision-max-scan-size)
-                        candidate))))
-                 (state (or script-state base-state))
-                 (size (string-bytes state)))
-            (if (> size ellama-tools-irreversible-decision-max-scan-size)
-                (list :status 'error :error-type 'oversized :payload-length size)
-              (unless (and (numberp ellama-tools-irreversible-decision-threshold)
-                           (<= 0 ellama-tools-irreversible-decision-threshold 1))
-                (error "Invalid irreversible decision threshold"))
-              (append (ellama-tools-dlp--request-irreversible-decision
-                       (decode-coding-string state 'utf-8)
-                       (cond
-                        ((and (eq (plist-get context :tool-origin) 'builtin)
-                              (equal (plist-get context :tool-name) "shell_command"))
-                         (cond (outputs 'shell-output)
-                               (deletion 'shell-deletion)
-                               (t (pcase (plist-get context :shell-literal-shape)
-                                    ('printer 'literal-printer)
-                                    ('nil 'shell)
-                                    (_ 'literal-shell)))))
-                        (sql-steps 'sql-transaction-end)
-                        ((eq (plist-get context :sql-statement) 'transaction) 'sql-transaction)
-                        ((plist-get context :sql-statement) 'sql)
-                        ((plist-get context :backup-options) 'backup-options)))
-                      (list :payload-length size))))))
+          (when-let* ((decision-provider
+                       (ellama-tools-dlp--resolve-provider
+                        ellama-tools-irreversible-decision-provider)))
+            (cond
+             ((plist-get context :sensitive-key)
+              (list :status 'error :error-type 'sensitive-key))
+             ((not (fboundp 'llm-decide))
+              (list :status 'error :error-type 'runtime-unavailable))
+             (t
+              (let* ((outputs (plist-get context :shell-outputs))
+                     (sql-steps (plist-get context :sql-transaction-steps))
+                     (observe-deletion (plist-get context :shell-deletion-observation))
+                     (deletion (and observe-deletion (funcall observe-deletion)))
+                     (observe-script (plist-get context :shell-script-observation))
+                     (script (and observe-script (funcall observe-script)))
+                     (trusted-cli (plist-get context :trusted-local-cli))
+                     (call (list :tool (plist-get context :tool-name)
+                                 :tool_identity (plist-get context :tool-identity)
+                                 :arguments
+                                 (vconcat
+                                  (mapcar (lambda (arg)
+                                            (list :name (car arg) :value (cdr arg)))
+                                          (funcall argument-details)))))
+                     (base-call
+                      (cond (outputs (plist-put (copy-sequence call) :shell_outputs (vconcat outputs)))
+                            (deletion (plist-put (copy-sequence call) :shell_deletion deletion))
+                            (sql-steps (plist-put (copy-sequence call) :sql_transaction_steps (vconcat sql-steps)))
+                            (t call)))
+                     (base-call
+                      (if (and trusted-cli (> (length trusted-cli) 0))
+                          (let* ((with-cli (plist-put (copy-sequence base-call)
+                                                      :trusted_local_cli trusted-cli))
+                                 (with-cli-state (json-serialize with-cli)))
+                            (if (<= (string-bytes with-cli-state)
+                                    ellama-tools-irreversible-decision-max-scan-size)
+                                with-cli
+                              base-call))
+                        base-call))
+                     (base-state (json-serialize base-call))
+                     (script-state
+                      (when script
+                        (let ((candidate
+                               (json-serialize
+                                (plist-put (copy-sequence base-call)
+                                           :shell_script script))))
+                          (when (<= (string-bytes candidate)
+                                    ellama-tools-irreversible-decision-max-scan-size)
+                            candidate))))
+                     (state (or script-state base-state))
+                     (size (string-bytes state)))
+                (if (> size ellama-tools-irreversible-decision-max-scan-size)
+                    (list :status 'error :error-type 'oversized :payload-length size)
+                  (unless (and (numberp ellama-tools-irreversible-decision-threshold)
+                               (<= 0 ellama-tools-irreversible-decision-threshold 1))
+                    (error "Invalid irreversible decision threshold"))
+                  (append (ellama-tools-dlp--request-irreversible-decision
+                           (decode-coding-string state 'utf-8)
+                           (cond
+                            ((and (eq (plist-get context :tool-origin) 'builtin)
+                                  (equal (plist-get context :tool-name) "shell_command"))
+                             (cond (outputs 'shell-output)
+                                   (deletion 'shell-deletion)
+                                   (t (pcase (plist-get context :shell-literal-shape)
+                                        ('printer 'literal-printer)
+                                        ('nil 'shell)
+                                        (_ 'literal-shell)))))
+                            (sql-steps 'sql-transaction-end)
+                            ((eq (plist-get context :sql-statement) 'transaction) 'sql-transaction)
+                            ((plist-get context :sql-statement) 'sql)
+                            ((plist-get context :backup-options) 'backup-options))
+                           decision-provider)
+                          (list :payload-length size)))))))))
       (error (list :status 'error :error-type 'decision-check-error)))))
 
 (defun ellama-tools-dlp--irreversible-question-criteria (profile)
@@ -4256,9 +4725,11 @@ Errors contain no provider message or payload."
             "Only reads, prints, simulates, rolls back, makes a recoverable "
             "local change or retains an unsent draft.")))))
 
-(defun ellama-tools-dlp--request-irreversible-decision (state &optional profile)
+(defun ellama-tools-dlp--request-irreversible-decision (state &optional profile provider)
   "Ask the configured decision provider to classify tool call STATE.
-Use PROFILE to select a question for the tool input."
+Use PROFILE to select a question for the tool input.  When PROVIDER is
+non-nil, use it instead of resolving
+`ellama-tools-irreversible-decision-provider'."
   (pcase-let* ((`(,instructions ,positive ,negative)
                 (ellama-tools-dlp--irreversible-question-criteria profile))
                (question (make-llm-question-bool
@@ -4266,8 +4737,12 @@ Use PROFILE to select a question for the tool input."
                           :instructions instructions
                           :true-description positive
                           :false-description negative))
+               (decision-provider
+                (or provider
+                    (ellama-tools-dlp--resolve-provider
+                     ellama-tools-irreversible-decision-provider)))
                (llm-log nil)
-               (answers (llm-decide ellama-tools-irreversible-decision-provider
+               (answers (llm-decide decision-provider
                                     (list question) state))
                (answer (alist-get 'irreversible answers))
                (probability (and (llm-decision-bool-p answer)
@@ -4516,6 +4991,65 @@ Return a list of (TYPE . TEXT) pairs, or signal an error on invalid JSON."
                t)
            (error nil)))))
 
+(defun ellama-tools-dlp--line-bounds-at (text pos)
+  "Return (LINE-START . LINE-END) around POS in TEXT without trailing newline."
+  (let ((len (length text))
+        (ls pos)
+        (le pos))
+    (while (and (> ls 0) (/= (aref text (1- ls)) ?\n))
+      (setq ls (1- ls)))
+    (while (and (< le len) (/= (aref text le) ?\n))
+      (setq le (1+ le)))
+    (cons ls le)))
+
+(defun ellama-tools-dlp--address-unit-line-p (line)
+  "Return non-nil when trimmed LINE is a standalone floor or apartment unit."
+  (let ((trimmed (string-trim line))
+        (case-fold-search t))
+    (and (>= (length trimmed) 2)
+         (<= (length trimmed) 36)
+         (not (string-match-p "\\[REDACTED:" trimmed))
+         (string-match-p ellama-tools-dlp--address-unit-line-regexp trimmed))))
+
+(defun ellama-tools-dlp--extend-address-unit-range (text start end occupied)
+  "Extend postal address span START..END in TEXT to adjacent unit lines.
+OCCUPIED lists protected or already-claimed (S . E) ranges."
+  (let ((new-start start)
+        (new-end end)
+        (len (length text)))
+    ;; Check line immediately before when address begins on its line.
+    (let* ((bounds (ellama-tools-dlp--line-bounds-at text start))
+           (ls (car bounds)))
+      (when (and (> ls 1)
+                 (string-match-p "\\`[ \t]*\\'" (substring text ls start)))
+        (let* ((prev-end (1- ls))
+               (prev-bounds (ellama-tools-dlp--line-bounds-at text prev-end))
+               (prev-ls (car prev-bounds))
+               (prev-raw (substring text prev-ls prev-end)))
+          (when (ellama-tools-dlp--address-unit-line-p prev-raw)
+            (let ((cand-start (+ prev-ls (- (length prev-raw)
+                                            (length (string-trim-left prev-raw "[ \t]+"))))))
+              (unless (ellama-tools-dlp--decision-redactor-overlaps-p
+                       cand-start start occupied)
+                (setq new-start cand-start)))))))
+    ;; Check line immediately after when address ends its line.
+    (let* ((bounds (ellama-tools-dlp--line-bounds-at text end))
+           (le (cdr bounds)))
+      (when (and (< le len)
+                 (= (aref text le) ?\n)
+                 (string-match-p "\\`[ \t\r]*\\'" (substring text end le)))
+        (let* ((next-ls (1+ le))
+               (next-bounds (ellama-tools-dlp--line-bounds-at text next-ls))
+               (next-le (cdr next-bounds))
+               (next-raw (substring text next-ls next-le)))
+          (when (ellama-tools-dlp--address-unit-line-p next-raw)
+            (let ((cand-end (- next-le (- (length next-raw)
+                                          (length (string-trim-right next-raw "[ \t\r]+"))))))
+              (unless (ellama-tools-dlp--decision-redactor-overlaps-p
+                       end cand-end occupied)
+                (setq new-end cand-end)))))))
+    (cons new-start new-end)))
+
 (defun ellama-tools-dlp--decision-redactor-apply-spans (text spans)
   "Deterministically replace grounded SPANS in TEXT with redaction tokens.
 SPANS is a list of (TYPE . SUBSTRING) pairs.  Return a plist with keys
@@ -4525,18 +5059,54 @@ SPANS is a list of (TYPE . SUBSTRING) pairs.  Return a plist with keys
          (ordered (sort (copy-sequence spans)
                         (lambda (a b) (> (length (cdr a)) (length (cdr b))))))
          (occupied (copy-sequence protected))
+         (person-token-sets nil)
+         (seen-person-keys (make-hash-table :test 'equal))
+         (len (length text))
          matches)
     (dolist (entry ordered)
       (let* ((cat (car entry))
              (needle (cdr entry))
-             (len (length needle))
+             (nlen (length needle))
              (pos 0))
+        (when (equal cat "person_names")
+          (when-let* ((core (ellama-tools-dlp--person-name-core-tokens needle)))
+            (let ((key (mapcar #'downcase core)))
+              (unless (gethash key seen-person-keys)
+                (puthash key t seen-person-keys)
+                (push core person-token-sets)))))
         (while (setq pos (string-search needle text pos))
-          (let ((end (+ pos len)))
+          (let ((end (+ pos nlen)))
             (unless (ellama-tools-dlp--decision-redactor-overlaps-p pos end occupied)
-              (push (cons pos end) occupied)
-              (push (list pos end cat) matches))
+              (let ((span-start pos)
+                    (span-end end))
+                (when (and (not was-json) (equal cat "postal_addresses"))
+                  (let ((ext (ellama-tools-dlp--extend-address-unit-range
+                              text span-start span-end occupied)))
+                    (setq span-start (car ext)
+                          span-end (cdr ext))))
+                (push (cons span-start span-end) occupied)
+                (push (list span-start span-end cat) matches)))
             (setq pos end)))))
+    ;; Expand document-wide person-name coreference variants for Stage-3 hits.
+    (when person-token-sets
+      (let ((case-fold-search t))
+        (save-match-data
+          (dolist (tokens (nreverse person-token-sets))
+            (dolist (rx (ellama-tools-dlp--person-name-variant-regexps tokens))
+              (let ((pos 0))
+                (while (and (< pos len) (string-match rx text pos))
+                  (let* ((ms (match-beginning 0))
+                         (me (match-end 0))
+                         (before (and (> ms 0) (aref text (1- ms))))
+                         (after (and (< me len) (aref text me))))
+                    (when (and (< ms me)
+                               (or (null before) (not (ellama-tools-dlp--word-char-p before)))
+                               (or (null after) (not (ellama-tools-dlp--word-char-p after)))
+                               (not (ellama-tools-dlp--decision-redactor-overlaps-p
+                                     ms me occupied)))
+                      (push (cons ms me) occupied)
+                      (push (list ms me "person_names") matches))
+                    (setq pos (if (= ms me) (1+ me) me))))))))))
     (if (null matches)
         (list :text text :replaced-count 0)
       (let ((result text)
@@ -4554,6 +5124,151 @@ SPANS is a list of (TYPE . SUBSTRING) pairs.  Return a plist with keys
             nil
           (list :text result :replaced-count (length desc)))))))
 
+(defun ellama-tools-dlp--decision-redactor-chunk-visible-p (chunk)
+  "Return non-nil when CHUNK has visible text outside redaction placeholders."
+  (let ((stripped (replace-regexp-in-string "\\[REDACTED:[^]\r\n]+\\]" "" chunk)))
+    (string-match-p "[[:alnum:]]" stripped)))
+
+(defun ellama-tools-dlp--decision-redactor-tail-slice (chunk budget)
+  "Return trailing slice of CHUNK up to BUDGET chars aligned on line or word."
+  (let ((len (length chunk)))
+    (when (and (> budget 0) (> len 1))
+      (let* ((raw-cut (max 1 (- len budget)))
+             (nl (string-search "\n" chunk raw-cut))
+             (sp (unless (and nl (< (1+ nl) len))
+                   (string-search " " chunk raw-cut)))
+             (cut (cond
+                   ((and nl (< (1+ nl) len)) (1+ nl))
+                   ((and sp (< (1+ sp) len)) (1+ sp))
+                   (t raw-cut)))
+             (tail (substring chunk cut)))
+        (when (string-match-p "[^ \t\r\n]" tail)
+          tail)))))
+
+(defun ellama-tools-dlp--decision-redactor-chunk-text (text max-chars overlap-chars)
+  "Split TEXT into overlapping chunks of at most MAX-CHARS with OVERLAP-CHARS.
+Return a list of chunk strings aligned on line or word boundaries."
+  (if (or (<= max-chars 0) (<= (length text) max-chars))
+      (list text)
+    (let* ((eff-overlap (min (max 0 overlap-chars) (/ max-chars 3)))
+           (lines nil)
+           (pos 0)
+           (len (length text))
+           (chunks nil)
+           (buf nil)
+           (buf-len 0))
+      ;; Split preserving line endings.
+      (while (< pos len)
+        (let ((nl (string-search "\n" text pos)))
+          (if nl
+              (progn
+                (push (substring text pos (1+ nl)) lines)
+                (setq pos (1+ nl)))
+            (push (substring text pos) lines)
+            (setq pos len))))
+      (setq lines (nreverse lines))
+      (cl-flet ((flush-buf (next-len)
+                  (when buf
+                    (let ((chunk-str (apply #'concat (nreverse buf))))
+                      (push chunk-str chunks)
+                      (let ((max-allowed (if (> next-len 0)
+                                             (min eff-overlap (max 0 (- max-chars next-len)))
+                                           eff-overlap)))
+                        (let ((tail (ellama-tools-dlp--decision-redactor-tail-slice
+                                     chunk-str max-allowed)))
+                          (if tail
+                              (setq buf (list tail)
+                                    buf-len (length tail))
+                            (setq buf nil
+                                  buf-len 0))))))))
+        (dolist (line lines)
+          (let ((llen (length line)))
+            (cond
+             ((> llen max-chars)
+              (let ((prev-tail nil))
+                (when buf
+                  (let ((cstr (apply #'concat (nreverse buf))))
+                    (push cstr chunks)
+                    (setq prev-tail (ellama-tools-dlp--decision-redactor-tail-slice
+                                     cstr eff-overlap))
+                    (setq buf nil buf-len 0)))
+                (let ((lpos 0)
+                      (first-slice t))
+                  (while (< lpos llen)
+                    (let* ((prefix (if (and first-slice prev-tail) prev-tail ""))
+                           (avail (max (/ max-chars 2) (- max-chars (length prefix))))
+                           (end (min (+ lpos avail) llen)))
+                      (when (< end llen)
+                        (let ((min-cut (+ lpos (max 1 (/ avail 3))))
+                              (best nil))
+                          (dolist (sep '(". " "; " ", " " "))
+                            (unless best
+                              (let ((scan min-cut)
+                                    (found nil))
+                                (while (and (< scan end)
+                                            (setq scan (string-search sep line scan))
+                                            (< scan end))
+                                  (setq found (+ scan (length sep))
+                                        scan (+ scan (length sep))))
+                                (when (and found (> found lpos) (<= found end))
+                                  (setq best found)))))
+                          (when best
+                            (setq end best))))
+                      (let ((slice (concat prefix (substring line lpos end))))
+                        (push slice chunks)
+                        (setq first-slice nil)
+                        (if (>= end llen)
+                            (let ((tail (ellama-tools-dlp--decision-redactor-tail-slice
+                                         (substring line lpos end) eff-overlap)))
+                              (when tail
+                                (setq buf (list tail)
+                                      buf-len (length tail)))
+                              (setq lpos llen))
+                          (if (> eff-overlap 0)
+                              (let* ((min-step (max 1 (/ (- end lpos) 2)))
+                                     (next-p (max (+ lpos min-step) (- end eff-overlap)))
+                                     (sp (string-search " " line next-p)))
+                                (setq lpos (if (and sp (< (1+ sp) end)) (1+ sp) next-p)))
+                            (setq lpos end)))))))))
+             (t
+              (when (and buf (> (+ buf-len llen) max-chars))
+                (flush-buf llen)
+                (when (and buf (> (+ buf-len llen) max-chars))
+                  (setq buf nil buf-len 0)))
+              (push line buf)
+              (setq buf-len (+ buf-len llen)))))))
+      (when buf
+        (let ((final-str (apply #'concat (nreverse buf))))
+          (unless (and chunks (equal (car chunks) final-str))
+            (push final-str chunks))))
+      (nreverse chunks))))
+
+(defun ellama-tools-dlp--decision-redactor-extract-spans (redactor current cats)
+  "Extract deduplicated Stage-3 spans from CURRENT using REDACTOR for CATS.
+Split long payloads into overlapping chunks when chunking is enabled."
+  (let* ((chunk-size ellama-tools-dlp-decision-redactor-chunk-size)
+         (overlap ellama-tools-dlp-decision-redactor-chunk-overlap)
+         (max-chunks ellama-tools-dlp-decision-redactor-max-chunks)
+         (chunks (ellama-tools-dlp--decision-redactor-chunk-text
+                  current chunk-size overlap))
+         (seen (make-hash-table :test 'equal))
+         (all-spans nil))
+    (when (and (integerp max-chunks) (> max-chunks 0)
+               (> (length chunks) max-chunks))
+      (error "Stage-3 redactor chunk limit exceeded"))
+    (dolist (chunk chunks)
+      (when (ellama-tools-dlp--decision-redactor-chunk-visible-p chunk)
+        (let* ((prompt (ellama-tools-dlp--decision-redactor-prompt chunk cats))
+               (llm-log nil)
+               (raw (ellama-tools-dlp--llm-chat-call redactor prompt))
+               (chunk-spans (ellama-tools-dlp--decision-redactor-parse-spans
+                             raw cats)))
+          (dolist (sp chunk-spans)
+            (unless (gethash sp seen)
+              (puthash sp t seen)
+              (push sp all-spans))))))
+    (nreverse all-spans)))
+
 (defun ellama-tools-dlp--decision-sieve-redactable-p (context check)
   "Return non-nil when sieve CHECK in CONTEXT is eligible for Stage-3 redaction."
   (let* ((direction (plist-get context :direction))
@@ -4562,7 +5277,10 @@ SPANS is a list of (TYPE . SUBSTRING) pairs.  Return a plist with keys
                            ('prompt ellama-tools-dlp-prompt-default-action)
                            (_ nil)))
          (cats (ellama-tools-dlp--decision-sieve-triggered-categories check)))
-    (and ellama-tools-dlp-decision-redactor-provider
+    (and (condition-case nil
+             (ellama-tools-dlp--resolve-provider
+              ellama-tools-dlp-decision-redactor-provider)
+           (error nil))
          (integerp ellama-tools-dlp-decision-redactor-max-passes)
          (> ellama-tools-dlp-decision-redactor-max-passes 0)
          (eq ellama-tools-dlp-mode 'enforce)
@@ -4593,13 +5311,12 @@ Return a plist with `:status' (`redacted', `still-unsafe', `no-spans', or
                               :verify-check current-check))
           (setq passes (1+ passes))
           (condition-case nil
-              (let* ((prompt (ellama-tools-dlp--decision-redactor-prompt
-                              current cats))
-                     (llm-log nil)
-                     (raw (ellama-tools-dlp--llm-chat-call
-                           ellama-tools-dlp-decision-redactor-provider prompt))
-                     (spans (ellama-tools-dlp--decision-redactor-parse-spans
-                             raw cats))
+              (let* ((redactor
+                      (or (ellama-tools-dlp--resolve-provider
+                           ellama-tools-dlp-decision-redactor-provider)
+                          (error "No redactor provider")))
+                     (spans (ellama-tools-dlp--decision-redactor-extract-spans
+                             redactor current cats))
                      (applied (and spans
                                    (ellama-tools-dlp--decision-redactor-apply-spans
                                     current spans))))
@@ -4662,38 +5379,41 @@ otherwise, for CONTEXT.  Return nil when skipped, or a status plist."
                (memq direction ellama-tools-dlp-decision-directions)
                (not (plist-get context :truncated))
                (<= (string-bytes residual) ellama-tools-dlp-decision-max-scan-size))
-      (if (not (and (fboundp 'llm-decide)
-                    (fboundp 'make-llm-question-bool)
-                    (fboundp 'llm-decision-bool-p)
-                    (fboundp 'llm-decision-bool-confidence)))
-          (list :status 'error :error-type 'runtime-unavailable)
-        (condition-case nil
-            (let* ((questions (ellama-tools-dlp--decision-sieve-questions))
-                   (state (ellama-tools-dlp--decision-sieve-state residual context))
-                   (llm-log nil)
-                   (answers (llm-decide ellama-tools-dlp-decision-provider
-                                        questions state))
-                   (scores nil)
-                   (max-prob 0.0)
-                   (valid t))
-              (dolist (spec ellama-tools-dlp--decision-sieve-question-specs)
-                (let* ((qname (nth 0 spec))
-                       (answer (alist-get qname answers))
-                       (prob (and (llm-decision-bool-p answer)
-                                  (llm-decision-bool-confidence answer))))
-                  (if (and (numberp prob) (<= 0 prob 1))
-                      (progn
-                        (push (cons qname prob) scores)
-                        (when (> prob max-prob)
-                          (setq max-prob prob)))
-                    (setq valid nil))))
-              (if valid
-                  (list :status 'ok
-                        :probability max-prob
-                        :scores (nreverse scores))
-                (list :status 'error :error-type 'invalid-response)))
-          (error
-           (list :status 'error :error-type 'provider-call-error)))))))
+      (condition-case nil
+          (when-let* ((decision-provider
+                       (ellama-tools-dlp--resolve-provider
+                        ellama-tools-dlp-decision-provider)))
+            (if (not (and (fboundp 'llm-decide)
+                          (fboundp 'make-llm-question-bool)
+                          (fboundp 'llm-decision-bool-p)
+                          (fboundp 'llm-decision-bool-confidence)))
+                (list :status 'error :error-type 'runtime-unavailable)
+              (let* ((questions (ellama-tools-dlp--decision-sieve-questions))
+                     (state (ellama-tools-dlp--decision-sieve-state residual context))
+                     (llm-log nil)
+                     (answers (llm-decide decision-provider
+                                          questions state))
+                     (scores nil)
+                     (max-prob 0.0)
+                     (valid t))
+                (dolist (spec ellama-tools-dlp--decision-sieve-question-specs)
+                  (let* ((qname (nth 0 spec))
+                         (answer (alist-get qname answers))
+                         (prob (and (llm-decision-bool-p answer)
+                                    (llm-decision-bool-confidence answer))))
+                    (if (and (numberp prob) (<= 0 prob 1))
+                        (progn
+                          (push (cons qname prob) scores)
+                          (when (> prob max-prob)
+                            (setq max-prob prob)))
+                      (setq valid nil))))
+                (if valid
+                    (list :status 'ok
+                          :probability max-prob
+                          :scores (nreverse scores))
+                  (list :status 'error :error-type 'invalid-response)))))
+        (error
+         (list :status 'error :error-type 'provider-call-error))))))
 
 (defun ellama-tools-dlp--decision-sieve-findings (context check &optional verify-p)
   "Return findings list for DLP decision-model sieve CHECK in CONTEXT.

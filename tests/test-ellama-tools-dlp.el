@@ -2620,5 +2620,365 @@
           (should (eq (plist-get verdict :action) 'block))
           (should (= redactor-calls 0)))))))
 
+(ert-deftest test-ellama-tools-dlp-irreversible-decision-provider-function ()
+  (ellama-test-dlp-with-decision
+   (let* ((context '(:tool-name "shell_command"
+                                :tool-identity "shell_command"
+                                :tool-origin builtin
+                                :direction input))
+          (ellama-provider :global-provider)
+          (session-provider :session-provider)
+          seen-base
+          seen-decision-provider)
+     (cl-letf (((symbol-function 'ellama-tools--active-session)
+                (lambda () 'fake-session))
+               ((symbol-function 'ellama-session-provider)
+                (lambda (_session) session-provider))
+               ((symbol-function 'llm-decide)
+                (lambda (provider _questions _state)
+                  (setq seen-decision-provider provider)
+                  (list (cons 'irreversible
+                              (make-llm-decision-bool :confidence 0.1))))))
+       ;; 1-arg resolver receives active session provider.
+       (let ((ellama-tools-irreversible-decision-provider
+              (lambda (base)
+                (setq seen-base base)
+                (list :decider base))))
+         (let ((check (ellama-tools-dlp--irreversible-decision-check
+                       context (lambda () '(("cmd" . "\"custom-tool --run\""))))))
+           (should (eq (plist-get check :status) 'ok))
+           (should (eq seen-base :session-provider))
+           (should (equal seen-decision-provider '(:decider :session-provider)))))
+       ;; Fallback to `ellama-provider' when there is no active session.
+       (cl-letf (((symbol-function 'ellama-tools--active-session)
+                  (lambda () nil)))
+         (let ((ellama-tools-irreversible-decision-provider
+                (lambda (base)
+                  (setq seen-base base)
+                  (list :decider base))))
+           (let ((check (ellama-tools-dlp--irreversible-decision-check
+                         context (lambda () '(("cmd" . "\"custom-tool --run\""))))))
+             (should (eq (plist-get check :status) 'ok))
+             (should (eq seen-base :global-provider))
+             (should (equal seen-decision-provider '(:decider :global-provider))))))
+       ;; 0-arg resolver works without arguments.
+       (let ((ellama-tools-irreversible-decision-provider
+              (lambda () :zero-arg-decider)))
+         (let ((check (ellama-tools-dlp--irreversible-decision-check
+                       context (lambda () '(("cmd" . "\"custom-tool --run\""))))))
+           (should (eq (plist-get check :status) 'ok))
+           (should (eq seen-decision-provider :zero-arg-decider))))
+       ;; Returning nil disables LLM decision check cleanly.
+       (let ((ellama-tools-irreversible-decision-provider
+              (lambda (_base) nil)))
+         (should-not
+          (ellama-tools-dlp--irreversible-decision-check
+           context (lambda () '(("cmd" . "\"custom-tool --run\""))))))
+       ;; Resolver error fails closed.
+       (let ((ellama-tools-irreversible-decision-provider
+              (lambda (_base) (error "Boom"))))
+         (let ((check (ellama-tools-dlp--irreversible-decision-check
+                       context (lambda () '(("cmd" . "\"custom-tool --run\""))))))
+           (should (eq (plist-get check :status) 'error))))))))
+
+(ert-deftest test-ellama-tools-dlp-sieve-and-llm-provider-functions ()
+  (let* ((ellama-tools-dlp-enabled t)
+         (ellama-tools-dlp-mode 'enforce)
+         (ellama-tools-dlp-decision-directions '(output))
+         (ellama-tools-dlp-output-default-action 'redact)
+         (ellama-tools-dlp-decision-redactor-max-passes 1)
+         (ellama-tools-dlp-log-targets '(memory))
+         (ellama-tools-dlp-policy-overrides nil)
+         (ellama-tools-dlp-regex-rules nil)
+         (ellama-provider :global-provider)
+         (context (ellama-tools-dlp--make-scan-context
+                   :direction 'output
+                   :tool-name "read_file"
+                   :arg-name nil
+                   :payload-length 0
+                   :truncated nil))
+         (verdict (ellama-tools-dlp--make-verdict :action 'allow))
+         seen-decide-provider
+         seen-redactor-provider)
+    (cl-letf (((symbol-function 'ellama-tools--active-session) (lambda () nil)))
+      ;; `ellama-tools-dlp-llm-provider' resolves function.
+      (let ((ellama-tools-dlp-llm-provider
+             (lambda (base) (list :llm-safety base))))
+        (should (equal (ellama-tools-dlp--llm-provider)
+                       '(:llm-safety :global-provider))))
+      ;; Sieve skips when resolver returns nil.
+      (let ((ellama-tools-dlp-decision-provider (lambda (_base) nil)))
+        (should-not (ellama-tools-dlp--decision-sieve-check
+                     "clean text" context verdict)))
+      ;; Sieve fails closed when resolver errors.
+      (let ((ellama-tools-dlp-decision-provider
+             (lambda (_base) (error "Resolver failure"))))
+        (let ((check (ellama-tools-dlp--decision-sieve-check
+                      "clean text" context verdict)))
+          (should (eq (plist-get check :status) 'error))))
+      ;; Sieve + redactor both resolve provider functions.
+      (let ((ellama-tools-dlp-decision-provider
+             (lambda (base) (list :sieve base)))
+            (ellama-tools-dlp-decision-redactor-provider
+             (lambda (base) (list :redactor base)))
+            (decide-calls 0))
+        (cl-letf (((symbol-function 'llm-decide)
+                   (lambda (provider _questions _state)
+                     (setq seen-decide-provider provider
+                           decide-calls (1+ decide-calls))
+                     (if (= decide-calls 1)
+                         (list (cons 'person_names (make-llm-decision-bool :confidence 0.9))
+                               (cons 'postal_addresses (make-llm-decision-bool :confidence 0.01))
+                               (cons 'personal_ids_records (make-llm-decision-bool :confidence 0.01))
+                               (cons 'secrets_credentials (make-llm-decision-bool :confidence 0.01))
+                               (cons 'exfiltration_injection (make-llm-decision-bool :confidence 0.01)))
+                       (list (cons 'person_names (make-llm-decision-bool :confidence 0.01))
+                             (cons 'postal_addresses (make-llm-decision-bool :confidence 0.01))
+                             (cons 'personal_ids_records (make-llm-decision-bool :confidence 0.01))
+                             (cons 'secrets_credentials (make-llm-decision-bool :confidence 0.01))
+                             (cons 'exfiltration_injection (make-llm-decision-bool :confidence 0.01))))))
+                  ((symbol-function 'llm-make-chat-prompt)
+                   (lambda (prompt &rest _args) prompt))
+                  ((symbol-function 'llm-chat)
+                   (lambda (provider _prompt)
+                     (setq seen-redactor-provider provider)
+                     "{\"spans\":[{\"type\":\"person_names\",\"text\":\"Max Mustermann\"}]}")))
+          (let* ((res (ellama-tools-dlp--scan-text
+                       "Patient Max Mustermann arrived." context))
+                 (res-verdict (plist-get res :verdict)))
+            (should (eq (plist-get res-verdict :action) 'redact))
+            (should (equal seen-decide-provider '(:sieve :global-provider)))
+            (should (equal seen-redactor-provider '(:redactor :global-provider)))))))))
+
+(ert-deftest test-ellama-tools-dlp-structured-decision-provider-for-all-types ()
+  (require 'llm-ollama)
+  (require 'llm-claude)
+  (require 'llm-gemini)
+  (require 'llm-deepseek)
+  (let ((question (make-llm-question-bool
+                   :name 'irreversible
+                   :instructions "Check effect."
+                   :true-description "Irreversible."
+                   :false-description "Safe."))
+        (state "{\"tool\":\"shell_command\",\"arguments\":[{\"name\":\"cmd\",\"value\":\"\\\"ls\\\"\"}]}"))
+    ;; Local OpenAI-compatible -> wrapped with enable_thinking=false.
+    (let* ((local-prov (make-llm-openai-compatible
+                        :url "http://127.0.0.1:8000/v1"
+                        :chat-model "Qwen4-35B"))
+           (decider (ellama-tools-structured-decision-provider-for local-prov))
+           (req (llm-provider-decide-request decider (list question) state)))
+      (should (ellama-tools-structured-decision-provider-p decider))
+      (should (equal (plist-get req :chat_template_kwargs)
+                     '((enable_thinking . :false))))
+      (should-not (llm-standard-chat-provider-default-chat-non-standard-params
+                   local-prov)))
+    ;; Native-decision providers (OpenAI, Gemini) are returned directly.
+    (let ((openai (make-llm-openai :chat-model "gpt-5.2" :key "k"))
+          (gemini (make-llm-gemini :chat-model "gemini-2.5-flash" :key "k")))
+      (should (eq (ellama-tools-structured-decision-provider-for openai) openai))
+      (should (eq (ellama-tools-structured-decision-provider-for gemini) gemini)))
+    ;; Ollama known reasoning model -> :format schema + :think :false.
+    (let* ((ollama (make-llm-ollama :chat-model "deepseek-r1:8b"))
+           (decider (ellama-tools-structured-decision-provider-for ollama))
+           (req (llm-provider-decide-request decider (list question) state)))
+      (should (ellama-tools-structured-decision-provider-p decider))
+      (should (plist-get req :format))
+      (should (eq (plist-get req :think) :false))
+      (should (eq (plist-get req :stream) :false))
+      (let ((parsed (llm-provider-decide-extract-result
+                     decider
+                     '((done_reason . "stop")
+                       (message . ((content . "{\"short_reasoning\":\"Read only.\",\"probability\":0.05}")))))))
+        (should (= (llm-decision-bool-confidence (alist-get 'irreversible parsed))
+                   0.05)))
+      ;; Non-stop done_reason is rejected fail-closed.
+      (should-not (llm-provider-decide-extract-result
+                   decider
+                   '((done_reason . "length")
+                     (message . ((content . "{\"short_reasoning\":\"Read only.\",\"probability\":0.05}")))))))
+    ;; Ollama unknown model -> no crash, valid :format schema.
+    (let* ((ollama-custom (make-llm-ollama :chat-model "custom-unknown:latest"))
+           (decider (ellama-tools-structured-decision-provider-for ollama-custom))
+           (req (llm-provider-decide-request decider (list question) state)))
+      (should (ellama-tools-structured-decision-provider-p decider))
+      (should (plist-get req :format))
+      (should-not (plist-member req :think)))
+    ;; Claude -> :output_format json_schema + :thinking disabled + extraction.
+    (let* ((claude (make-llm-claude :chat-model "claude-sonnet-4-6" :key "k"))
+           (decider (ellama-tools-structured-decision-provider-for claude))
+           (req (llm-provider-decide-request decider (list question) state)))
+      (should (ellama-tools-structured-decision-provider-p decider))
+      (should (equal (plist-get (plist-get req :output_format) :type)
+                     "json_schema"))
+      (should (equal (plist-get req :thinking) '(:type "disabled")))
+      (let ((parsed (llm-provider-decide-extract-result
+                     decider
+                     '((stop_reason . "end_turn")
+                       (content . [((type . "text")
+                                    (text . "{\"short_reasoning\":\"Safe.\",\"probability\":0.1}"))])))))
+        (should (= (llm-decision-bool-confidence (alist-get 'irreversible parsed))
+                   0.1)))
+      ;; Refusal / max_tokens stop_reason is rejected fail-closed.
+      (should-not (llm-provider-decide-extract-result
+                   decider
+                   '((stop_reason . "max_tokens")
+                     (content . [((type . "text")
+                                  (text . "{\"short_reasoning\":\"Safe.\",\"probability\":0.1}"))])))))
+    ;; DeepSeek reasoner -> OpenAI-compatible format + :thinking disabled.
+    (let* ((ds (make-llm-deepseek :chat-model "deepseek-reasoner" :key "k"))
+           (decider (ellama-tools-structured-decision-provider-for ds))
+           (req (llm-provider-decide-request decider (list question) state)))
+      (should (ellama-tools-structured-decision-provider-p decider))
+      (should (equal (plist-get req :thinking) '(:type "disabled")))
+      (should (plist-get req :response_format)))
+    ;; Nil / unsupported provider -> nil.
+    (let ((ellama-provider nil))
+      (should-not (ellama-tools-structured-decision-provider-for nil))
+      (should-not (ellama-tools-structured-decision-provider-for 'not-a-provider)))))
+
+(ert-deftest test-ellama-tools-dlp-pdf-kerning-index-map ()
+  (let* ((ellama-tools-dlp-enabled t)
+         (ellama-tools-dlp-mode 'enforce)
+         (ellama-tools-dlp-scan-file-secrets t)
+         (ellama-tools-dlp-scan-pii t)
+         (ellama-tools-dlp-output-default-action 'redact)
+         (ellama-tools-dlp-log-targets '(memory))
+         (ctx (ellama-tools-dlp--make-scan-context
+               :direction 'output :tool-name "read_file" :payload-length 128)))
+    (let* ((res (ellama-tools-dlp--scan-text
+                 "Key A KIAIOSFODNN7EXAMPLE\nS WIFT: DEUTDEFF\nNote: I AM OK"
+                 ctx))
+           (verdict (plist-get res :verdict))
+           (redacted (plist-get verdict :redacted-text)))
+      (should (eq (plist-get verdict :action) 'redact))
+      (should (string-match-p "\\[REDACTED:secret-aws-access-key\\]" redacted))
+      (should (string-match-p "S WIFT: \\[REDACTED:pii-bic-labeled\\]" redacted))
+      (should (string-match-p "Note: I AM OK" redacted))
+      (should-not (string-match-p "KIAIOSFODNN7EXAMPLE\\|DEUTDEFF" redacted)))
+    (let* ((clean (ellama-tools-dlp--scan-text
+                   "Option A 100 and I AM OK in A NEW build."
+                   ctx))
+           (verdict (plist-get clean :verdict)))
+      (should (eq (plist-get verdict :action) 'allow)))))
+
+(ert-deftest test-ellama-tools-dlp-de-elster-tax-and-vat ()
+  (let* ((ellama-tools-dlp-enabled t)
+         (ellama-tools-dlp-mode 'enforce)
+         (ellama-tools-dlp-scan-pii t)
+         (ellama-tools-dlp-output-default-action 'redact)
+         (ellama-tools-dlp-log-targets '(memory))
+         (ctx (ellama-tools-dlp--make-scan-context
+               :direction 'output :tool-name "read_file" :payload-length 128)))
+    (let* ((res (ellama-tools-dlp--scan-text
+                 (concat "Steuernummer: 1121081508150\n"
+                         "St.-Nr.: 143/123/12345\n"
+                         "Steuer-ID: 12 345 678 901\n"
+                         "USt-IdNr: DE123456789")
+                 ctx))
+           (verdict (plist-get res :verdict))
+           (redacted (plist-get verdict :redacted-text)))
+      (should (eq (plist-get verdict :action) 'redact))
+      (should (string-match-p "Steuernummer: \\[REDACTED:pii-de-steuernummer\\]" redacted))
+      (should (string-match-p "St\\.-Nr\\.: \\[REDACTED:pii-de-steuernummer\\]" redacted))
+      (should (string-match-p "Steuer-ID: \\[REDACTED:pii-de-tax-id\\]" redacted))
+      (should (string-match-p "USt-IdNr: \\[REDACTED:pii-de-vat-id\\]" redacted))
+      (should-not (string-match-p "1121081508150\\|143/123/12345\\|12 345 678 901\\|DE123456789"
+                                  redacted)))
+    (let* ((clean (ellama-tools-dlp--scan-text "Dummy code DE000000000 ok" ctx)))
+      (should (eq (plist-get (plist-get clean :verdict) :action) 'allow)))))
+
+(ert-deftest test-ellama-tools-dlp-din5008-coref-and-iban-account ()
+  (let* ((ellama-tools-dlp-enabled t)
+         (ellama-tools-dlp-mode 'enforce)
+         (ellama-tools-dlp-scan-pii t)
+         (ellama-tools-dlp-output-default-action 'redact)
+         (ellama-tools-dlp-log-targets '(memory))
+         (ctx (ellama-tools-dlp--make-scan-context
+               :direction 'output :tool-name "read_file" :payload-length 256)))
+    (let* ((res (ellama-tools-dlp--scan-text
+                 (concat "Herr\nMax Mustermann\n"
+                         "IBAN: DE89 3704 0044 0532 0130 00\n"
+                         "Konto 0532013000 (kurz 532013000)\n"
+                         "Signed: Mustermann, Max and MAX MUSTERMANN.")
+                 ctx))
+           (verdict (plist-get res :verdict))
+           (redacted (plist-get verdict :redacted-text)))
+      (should (eq (plist-get verdict :action) 'redact))
+      (should (string-match-p "\\[REDACTED:pii-person-din5008\\]" redacted))
+      (should (string-match-p "\\[REDACTED:pii-person-coref\\]" redacted))
+      (should (string-match-p "\\[REDACTED:pii-iban\\]" redacted))
+      (should (string-match-p "\\[REDACTED:pii-iban-derived-account\\]" redacted))
+      (should-not (string-match-p "Mustermann\\|0532013000\\|532013000\\|DE89" redacted)))
+    (let* ((stop (ellama-tools-dlp--scan-text
+                  "Herr\nSehr geehrte Damen\nStatus ok."
+                  ctx)))
+      (should (eq (plist-get (plist-get stop :verdict) :action) 'allow)))))
+
+(ert-deftest test-ellama-tools-dlp-decision-sieve-chunking-coref-and-unit-lines ()
+  (let* ((ellama-tools-dlp-enabled t)
+         (ellama-tools-dlp-mode 'enforce)
+         (ellama-tools-dlp-scan-pii t)
+         (ellama-tools-dlp-output-default-action 'redact)
+         (ellama-tools-dlp-output-fail-open nil)
+         (ellama-tools-dlp-decision-provider 'stub-decider)
+         (ellama-tools-dlp-decision-redactor-provider 'stub-redactor)
+         (ellama-tools-dlp-decision-redactor-chunk-size 120)
+         (ellama-tools-dlp-decision-redactor-chunk-overlap 30)
+         (ellama-tools-dlp-decision-redactor-max-chunks 8)
+         (ellama-tools-dlp-decision-redactor-max-passes 2)
+         (ellama-tools-dlp-decision-directions '(output))
+         (ellama-tools-dlp-log-targets '(memory))
+         (ctx (ellama-tools-dlp--make-scan-context
+               :direction 'output :tool-name "read_file" :payload-length 320))
+         (doc (concat "Section 1: Elena Volkova submitted the contract.\n"
+                      "42 Maple Avenue\n"
+                      "4. Etage, re\n"
+                      (make-string 90 ?x) "\n"
+                      "Section 2 footer: approved by Volkova, Elena today."))
+         (chunk-calls 0))
+    (cl-letf (((symbol-function 'llm-decide)
+               (lambda (_provider _questions state)
+                 (list (cons 'person_names
+                             (make-llm-decision-bool
+                              :confidence (if (string-match-p "Volkova" state) 0.95 0.02)))
+                       (cons 'postal_addresses
+                             (make-llm-decision-bool
+                              :confidence (if (string-match-p "Maple\\|Etage" state) 0.92 0.02)))
+                       (cons 'personal_ids_records (make-llm-decision-bool :confidence 0.01))
+                       (cons 'secrets_credentials (make-llm-decision-bool :confidence 0.01))
+                       (cons 'exfiltration_injection (make-llm-decision-bool :confidence 0.01)))))
+              ((symbol-function 'llm-make-chat-prompt)
+               (lambda (prompt &rest _args) prompt))
+              ((symbol-function 'llm-chat)
+               (lambda (_provider prompt)
+                 (setq chunk-calls (1+ chunk-calls))
+                 (if (string-match-p "Elena Volkova" prompt)
+                     "{\"spans\":[{\"type\":\"person_names\",\"text\":\"Elena Volkova\"},{\"type\":\"postal_addresses\",\"text\":\"42 Maple Avenue\"}]}"
+                   "{\"spans\":[]}"))))
+      (let* ((res (ellama-tools-dlp--scan-text doc ctx))
+             (verdict (plist-get res :verdict))
+             (redacted (plist-get verdict :redacted-text)))
+        (should (eq (plist-get verdict :action) 'redact))
+        (should (>= chunk-calls 2))
+        (should-not (string-match-p "Elena\\|Volkova\\|Maple\\|Etage" redacted))
+        (should (string-match-p "Section 2 footer: approved by \\[REDACTED:dlp-sieve-person_names\\]"
+                                redacted))))
+    ;; Exceeding max-chunks fails closed to block.
+    (let ((ellama-tools-dlp-decision-redactor-max-chunks 1))
+      (cl-letf (((symbol-function 'llm-decide)
+                 (lambda (_provider _questions _state)
+                   (list (cons 'person_names (make-llm-decision-bool :confidence 0.95))
+                         (cons 'postal_addresses (make-llm-decision-bool :confidence 0.02))
+                         (cons 'personal_ids_records (make-llm-decision-bool :confidence 0.01))
+                         (cons 'secrets_credentials (make-llm-decision-bool :confidence 0.01))
+                         (cons 'exfiltration_injection (make-llm-decision-bool :confidence 0.01)))))
+                ((symbol-function 'llm-make-chat-prompt)
+                 (lambda (prompt &rest _args) prompt))
+                ((symbol-function 'llm-chat)
+                 (lambda (&rest _) (ert-fail "Should fail before calling redactor"))))
+        (let* ((res (ellama-tools-dlp--scan-text doc ctx))
+               (verdict (plist-get res :verdict)))
+          (should (eq (plist-get verdict :action) 'block)))))))
+
 (provide 'test-ellama-tools-dlp)
 ;;; test-ellama-tools-dlp.el ends here
