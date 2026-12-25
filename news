@@ -1,4 +1,16 @@
-1 Version 1.39.0
+1 Version 1.39.1
+════════════════
+
+  • Track buffer objects instead of buffer name strings in
+    `ellama-context-element-buffer' so buffers renamed by `uniquify' or
+    `rename-buffer' remain readable, formatted with their current name,
+    and deduplicated when added again. `ellama-context-line' now formats
+    the active context directly so renamed buffers update in the header
+    and mode line and killed buffers display safely as `<killed
+    buffer>'.
+
+
+2 Version 1.39.0
 ════════════════
 
   • Add PDF kerning index-map normalization
@@ -29,7 +41,7 @@
     expansion, and chunked Stage-3 redaction.
 
 
-2 Version 1.38.0
+3 Version 1.38.0
 ════════════════
 
   • Support resolver functions in `ellama-naming-provider',
@@ -64,18 +76,11 @@
     redundant example block and trailing `Topic:' line.
 
 
-3 Version 1.37.0
+4 Version 1.37.0
 ════════════════
 
   • Add built-in file and embedded secret detection
     (`ellama-tools-dlp-scan-file-secrets', enabled by default) and
     opt-in structured PII detection (`ellama-tools-dlp-scan-pii') to
-    tool DLP. Regex rules now support `:validator' predicates and
-    `:match-group' so labels such as `Phone:' or `SWIFT/BIC:' stay
-    intact while only the matched value is redacted.  Covered patterns
-    include private keys, cloud and VCS tokens, JWTs, bearer and URI
-    credentials, CLI flags, validated credential assignments, emails,
-    credit cards (Luhn), IBANs (MOD-97), SWIFT/BIC codes, phone numbers,
-    US SSNs, Italian and Nordic national IDs, IP addresses, labeled
-    financial codes, and salutation
+    tool DLP. Regex
   …  …
