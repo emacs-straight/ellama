@@ -490,25 +490,35 @@ EXTRA-CHARS is a list of additional disallowed adjacent characters."
                   (setq rem (mod (+ (* rem 100) val) 97))))))
           (= rem 1))))))
 
+(defun ellama-tools-dlp--base64url-decode (segment)
+  "Decode Base64URL SEGMENT string, returning nil on invalid input."
+  (condition-case nil
+      (let* ((std (replace-regexp-in-string
+                   "_" "/"
+                   (replace-regexp-in-string "-" "+" segment t t)
+                   t t))
+             (pad (mod (- 4 (mod (length std) 4)) 4)))
+        (base64-decode-string (concat std (make-string pad ?=))))
+    (error nil)))
+
 (defun ellama-tools-dlp--jwt-valid-p (match-text text start end)
   "Return non-nil when MATCH-TEXT at START..END in TEXT is a valid JWT."
   (when (ellama-tools-dlp--token-boundary-p text start end '(?_ ?-))
-    (condition-case nil
-        (let* ((dot (string-match-p "\\." match-text))
-               (header-b64 (and dot (substring match-text 0 dot)))
-               (std (and header-b64
-                         (replace-regexp-in-string
-                          "_" "/"
-                          (replace-regexp-in-string "-" "+" header-b64 t t)
-                          t t)))
-               (pad (and std (mod (- 4 (mod (length std) 4)) 4)))
-               (padded (and std (concat std (make-string pad ?=))))
-               (decoded (and padded (base64-decode-string padded)))
-               (case-fold-search nil))
-          (and (stringp decoded)
-               (string-prefix-p "{" decoded)
-               (string-match-p "\"\\(?:alg\\|typ\\)\"" decoded)))
-      (error nil))))
+    (let* ((parts (split-string match-text "\\."))
+           (header (and (= (length parts) 3)
+                        (ellama-tools-dlp--base64url-decode (nth 0 parts))))
+           (payload (and header
+                         (ellama-tools-dlp--base64url-decode (nth 1 parts))))
+           (sig (and payload (nth 2 parts)))
+           (case-fold-search nil))
+      (and (stringp header)
+           (string-prefix-p "{" header)
+           (string-match-p "\"\\(?:alg\\|typ\\)\"" header)
+           (stringp payload)
+           (string-prefix-p "{" payload)
+           (or (> (length sig) 0)
+               (let ((case-fold-search t))
+                 (string-match-p "\"alg\"[ \t]*:[ \t]*\"none\"" header)))))))
 
 (defun ellama-tools-dlp--uri-creds-valid-p (match-text _text _start _end)
   "Return non-nil when MATCH-TEXT has embedded URI credentials."
@@ -516,6 +526,19 @@ EXTRA-CHARS is a list of additional disallowed adjacent characters."
     (let ((password (match-string 2 match-text)))
       (and (>= (length password) 4)
            (not (string-match-p "\\[REDACTED:" password))))))
+
+(defvar ellama-tools-dlp--in-confusable-shadow-p nil
+  "Non-nil while running regex rules against a homoglyph-folded shadow string.")
+
+(defconst ellama-tools-dlp--rfc2606-doc-domains
+  '("example.com" "example.org" "example.net")
+  "RFC 2606 reserved documentation second-level domains.")
+
+(defun ellama-tools-dlp--rfc2606-email-p (lower-email)
+  "Return non-nil when LOWER-EMAIL belongs to an RFC 2606 domain."
+  (when-let* ((at (string-match-p "@" lower-email)))
+    (member (substring lower-email (1+ at))
+            ellama-tools-dlp--rfc2606-doc-domains)))
 
 (defun ellama-tools-dlp--email-valid-p (match-text text start end)
   "Return non-nil when MATCH-TEXT at START..END in TEXT is an email address."
@@ -531,6 +554,10 @@ EXTRA-CHARS is a list of additional disallowed adjacent characters."
          ;; Exempt SCP-style SSH git URLs such as git@github.com:org/repo.git.
          (not (and (string-prefix-p "git@" lower)
                    (eq after ?:)))
+         ;; Exempt pure-ASCII RFC 2606 documentation placeholders unless
+         ;; actively obfuscated with homoglyphs.
+         (or ellama-tools-dlp--in-confusable-shadow-p
+             (not (ellama-tools-dlp--rfc2606-email-p lower)))
          (not (string-match-p "\\.\\." lower))
          (let ((at (string-match-p "@" lower)))
            (and at
@@ -660,13 +687,19 @@ EXTRA-CHARS is a list of additional disallowed adjacent characters."
 (defun ellama-tools-dlp--ipv4-valid-p (match-text text start end)
   "Return non-nil when MATCH-TEXT at START..END in TEXT is a non-local IPv4."
   (let ((before (and (> start 0) (aref text (1- start))))
-        (after (and (< end (length text)) (aref text end))))
+        (after (and (< end (length text)) (aref text end)))
+        (prefix (substring text (max 0 (- start 24)) start)))
     (when (and (or (null before)
                    (and (not (ellama-tools-dlp--ascii-alnum-char-p before))
                         (not (memq before '(?. ?_ ?$ ?€ ?£ ?¥)))))
                (or (null after)
                    (and (not (ellama-tools-dlp--ascii-alnum-char-p after))
-                        (not (memq after '(?. ?_))))))
+                        (not (memq after '(?. ?_)))))
+               ;; Preserve software version numbers such as `version 1.2.3.4'.
+               (not (let ((case-fold-search t))
+                      (string-match-p
+                       "\\b\\(?:version\\|ver\\.?\\|semver\\|release\\|rel\\.?\\|build\\|rev\\.?\\|tag\\)[ \t:=#-]*\\'"
+                       prefix))))
       (let ((parts (split-string match-text "\\.")))
         (when (= (length parts) 4)
           (let ((nums (mapcar #'string-to-number parts)))
@@ -677,14 +710,54 @@ EXTRA-CHARS is a list of additional disallowed adjacent characters."
                                       (/= (aref s 0) ?0))))
                            parts)
                  (cl-every (lambda (n) (and (<= 0 n) (<= n 255))) nums)
-                 ;; Preserve loopback, unspecified, and broadcast addresses.
+                 ;; Preserve loopback, unspecified, broadcast, and RFC 5737
+                 ;; documentation ranges (192.0.2/24, 198.51.100/24, 203.0.113/24).
                  (not (= (nth 0 nums) 127))
                  (not (equal nums '(0 0 0 0)))
-                 (not (equal nums '(255 255 255 255))))))))))
+                 (not (equal nums '(255 255 255 255)))
+                 (not (and (= (nth 0 nums) 192) (= (nth 1 nums) 0) (= (nth 2 nums) 2)))
+                 (not (and (= (nth 0 nums) 198) (= (nth 1 nums) 51) (= (nth 2 nums) 100)))
+                 (not (and (= (nth 0 nums) 203) (= (nth 1 nums) 0) (= (nth 2 nums) 113))))))))))
 
-(defun ellama-tools-dlp--ipv6-valid-p (_match-text text start end)
-  "Return non-nil when MATCH-TEXT at START..END in TEXT is an IPv6 token."
-  (ellama-tools-dlp--token-boundary-p text start end '(?_ ?:)))
+(defun ellama-tools-dlp--ipv6-valid-p (match-text text start end)
+  "Return non-nil when MATCH-TEXT at START..END in TEXT is a non-local IPv6."
+  (when (ellama-tools-dlp--token-boundary-p text start end '(?_ ?:))
+    (let ((lower (downcase match-text)))
+      (unless (or (member lower '("::" "::1"))
+                  (string-match-p ":::" lower)
+                  ;; Preserve RFC 3849 documentation prefix 2001:db8::/32.
+                  (string-match-p "\\`2001:0?db8:" lower))
+        (let* ((dbl (string-search "::" lower))
+               (has-second-dbl (and dbl (string-search "::" lower (+ dbl 2)))))
+          (unless has-second-dbl
+            (let* ((parts (if dbl
+                              (append
+                               (let ((left (substring lower 0 dbl)))
+                                 (unless (string-empty-p left)
+                                   (split-string left ":")))
+                               (let ((right (substring lower (+ dbl 2))))
+                                 (unless (string-empty-p right)
+                                   (split-string right ":"))))
+                            (split-string lower ":")))
+                   (valid-groups
+                    (and parts
+                         (cl-every
+                          (lambda (g)
+                            (string-match-p "\\`[0-9a-f]\\{1,4\\}\\'" g))
+                          parts)))
+                   (nonzero
+                    (cl-some
+                     (lambda (g)
+                       (string-match-p "[1-9a-f]" g))
+                     parts))
+                   (colons (cl-count ?: lower)))
+              (and valid-groups
+                   nonzero
+                   (if dbl
+                       (and (<= (length parts) 7)
+                            (or (>= colons 3)
+                                (string-match-p "[0-9]" lower)))
+                     (= (length parts) 8))))))))))
 
 (defun ellama-tools-dlp--codice-fiscale-valid-p (match-text text start end)
   "Return non-nil when MATCH-TEXT at START..END in TEXT is an Italian tax ID."
@@ -715,11 +788,35 @@ EXTRA-CHARS is a list of additional disallowed adjacent characters."
            (not (string-match-p "\\[REDACTED:" match-text))))))
 
 (defconst ellama-tools-dlp--generic-secret-placeholders
-  '("changeme" "dummy" "example" "fake" "false" "insert" "none" "null"
-    "pass" "passwd" "password" "placeholder" "redacted" "replace" "sample"
-    "secret" "tbd" "test" "todo" "token" "true" "undefined" "unknown" "value"
-    "xxxx" "your")
-  "Lowercased placeholder substrings rejected by generic secret validation.")
+  '("api" "changeme" "dummy" "example" "fake" "false" "here" "insert" "key"
+    "me" "my" "none" "null" "pass" "passwd" "password" "placeholder" "pwd"
+    "redacted" "replace" "sample" "secret" "tbd" "test" "todo" "token" "true"
+    "undefined" "unknown" "value" "xxxx" "your")
+  "Lowercased placeholder words rejected by generic secret validation.")
+
+(defun ellama-tools-dlp--generic-secret-placeholder-p (lower)
+  "Return non-nil when LOWER is an obvious placeholder secret value."
+  (let ((words (split-string lower "[^a-z0-9]+" t)))
+    (or (member lower ellama-tools-dlp--generic-secret-placeholders)
+        (string-match-p
+         "\\`\\(?:your[-_]\\|changeme\\|placeholder\\|insert[-_]\\|replace[-_]\\|faketoken\\)"
+         lower)
+        (and words
+             (cl-every
+              (lambda (w)
+                (member w ellama-tools-dlp--generic-secret-placeholders))
+              words)))))
+
+(defconst ellama-tools-dlp--cli-non-password-p-commands
+  '("mkdir" "rmdir" "cp" "mv" "rm" "ln" "install" "chmod" "chown"
+    "ls" "cat" "head" "tail" "tar" "gzip" "grep" "egrep" "fgrep"
+    "rg" "ag" "sed" "awk" "find" "xargs" "git" "diff" "patch"
+    "ps" "pgrep" "pkill" "lsof" "kill" "top" "htop"
+    "ssh" "scp" "sftp" "rsync" "psql" "redis-cli" "nc" "netcat"
+    "nmap" "curl" "wget" "python" "python3" "node" "npm" "npx"
+    "pnpm" "yarn" "cargo" "go" "dune" "opam" "emacs" "emacsclient"
+    "make" "cmake")
+  "CLI commands whose `-p'/`-P' flag is not a password or secret.")
 
 (defun ellama-tools-dlp--generic-secret-valid-p (match-text _text _start _end)
   "Return non-nil when MATCH-TEXT is a plausible assigned secret value."
@@ -729,7 +826,9 @@ EXTRA-CHARS is a list of additional disallowed adjacent characters."
     (when (and (>= len 8)
                (<= len 256)
                (not (string-match-p "\\[REDACTED:" val))
-               (not (string-match-p "\\`\\(?:\\$\\|{{\\|<\\|https?://\\|/\\)" val))
+               (not (string-match-p
+                     "\\`\\(?:\\$\\|{{\\|<\\|https?://\\|/\\)"
+                     val))
                (not (string-match-p "[ \t\r\n]" val))
                ;; Reject UUIDs.
                (not (string-match-p
@@ -737,17 +836,9 @@ EXTRA-CHARS is a list of additional disallowed adjacent characters."
                      lower))
                ;; Reject repeated single-character masks (e.g. ********).
                (not (string-match-p "\\`\\(.\\)\\1+\\'" val))
-               ;; Reject obvious placeholder tokens.
-               (not (cl-some (lambda (p)
-                               (or (equal lower p)
-                                   (string-prefix-p (concat p "_") lower)
-                                   (string-prefix-p (concat p "-") lower)
-                                   (string-suffix-p (concat "_" p) lower)
-                                   (string-suffix-p (concat "-" p) lower)
-                                   (string-match-p
-                                    "\\`your[-_]\\|changeme\\|placeholder\\|example\\|dummy\\|faketoken"
-                                    lower)))
-                             ellama-tools-dlp--generic-secret-placeholders)))
+               ;; Reject obvious placeholder tokens without allowing
+               ;; arbitrary secrets to bypass via a single embedded word.
+               (not (ellama-tools-dlp--generic-secret-placeholder-p lower)))
       (let* ((has-lower (if (string-match-p "[a-z]" val) 1 0))
              (has-upper (if (string-match-p "[A-Z]" val) 1 0))
              (has-digit (if (string-match-p "[0-9]" val) 1 0))
@@ -758,6 +849,72 @@ EXTRA-CHARS is a list of additional disallowed adjacent characters."
              (or (>= classes 3)
                  (and (>= classes 2) (>= len 10))
                  (and (>= len 20) (>= distinct 8))))))))
+
+(defun ellama-tools-dlp--stripe-key-valid-p (match-text text start end)
+  "Return non-nil when MATCH-TEXT at START..END in TEXT is a live key token."
+  (when (and (ellama-tools-dlp--token-boundary-p text start end '(?_ ?-))
+             (not (string-match-p "\\[REDACTED:" match-text)))
+    (when (string-match "[sr]k_live_\\([A-Za-z0-9_-]+\\)\\'" match-text)
+      (let ((suffix (match-string 1 match-text)))
+        (or (>= (length suffix) 20)
+            (and (>= (length suffix) 3)
+                 (string-match-p "[0-9]" suffix))
+            (and (>= (length suffix) 12)
+                 (string-match-p "_" suffix)))))))
+
+(defun ellama-tools-dlp--credential-file-path-valid-p (match-text text _start end)
+  "Return non-nil when MATCH-TEXT ending at END in TEXT is a credential path."
+  (let ((lower (downcase (string-trim match-text)))
+        (after (and (< end (length text)) (aref text end))))
+    (and (or (null after)
+             (memq after '(?\s ?\t ?\r ?\n ?\" ?' ?` ?, ?\; ?\) ?\] ?\})))
+         (not (string-match-p "\\[REDACTED:" match-text))
+         (not (string-match-p
+               "\\.env\\.\\(?:example\\|sample\\|template\\|dist\\|defaults?\\)\\'"
+               lower))
+         (not (string-match-p "\\.pub\\'" lower)))))
+
+(defun ellama-tools-dlp--cli-command-before-pos (text pos)
+  "Return `(COMMAND . SUBCOMMAND)' for shell segment in TEXT before POS."
+  (let* ((prefix (substring text 0 pos))
+         (seg-start (if (string-match ".*\\(?:&&\\|||\\|[;|\n]\\)" prefix)
+                        (match-end 0)
+                      0))
+         (segment (string-trim (substring prefix seg-start)))
+         (tokens (split-string segment "[ \t]+" t)))
+    (while (and tokens
+                (or (string-match-p "\\`[A-Za-z_][A-Za-z0-9_]*=" (car tokens))
+                    (member (file-name-nondirectory (car tokens))
+                            '("sudo" "env" "command" "nohup" "time" "exec"))))
+      (setq tokens (cdr tokens)))
+    (when tokens
+      (cons (downcase (file-name-nondirectory (car tokens)))
+            (when (cadr tokens) (downcase (cadr tokens)))))))
+
+(defun ellama-tools-dlp--cli-flag-secret-valid-p (match-text text start end)
+  "Return non-nil when MATCH-TEXT in TEXT between START and END is a secret.
+Avoids false positives for `-p'/`-P' flags on common non-password commands
+such as `mkdir -p', `grep -P', or `docker run -p', while still flagging
+explicit secret flags and password-bearing `-p' invocations."
+  (when (ellama-tools-dlp--generic-secret-valid-p match-text text start end)
+    (let ((prefix (substring text 0 start))
+          (val (string-trim match-text)))
+      (if (let ((case-fold-search t))
+            (string-match-p
+             "--\\(?:api-key\\|password\\|token\\|secret\\)[ \t=]+[\"'`]?\\'"
+             prefix))
+          t
+        (and (not (string-prefix-p "-" val))
+             (not (string-match-p "\\`\\(?:~/\\|\\./\\|\\.\\./\\)" val))
+             (not (string-match-p
+                   "\\`\\(?:[0-9.]+:\\)?[0-9]+:[0-9]+\\(?:/\\(?:tcp\\|udp\\)\\)?\\'"
+                   val))
+             (let* ((cmd-pair (ellama-tools-dlp--cli-command-before-pos text start))
+                    (cmd (car cmd-pair))
+                    (sub (cdr cmd-pair)))
+               (and (not (member cmd ellama-tools-dlp--cli-non-password-p-commands))
+                    (not (and (member cmd '("docker" "podman"))
+                              (not (equal sub "login")))))))))))
 
 (defconst ellama-tools-dlp--default-file-secret-rules
   (list
@@ -796,8 +953,9 @@ EXTRA-CHARS is a list of additional disallowed adjacent characters."
          :case-fold nil
          :severity 'high)
    (list :id "secret-stripe-key"
-         :pattern "\\b[sr]k_live_[A-Za-z0-9]\\{20,\\}\\b"
+         :pattern "\\(?:[A-Za-z0-9_-]+_\\)?[sr]k_live_[A-Za-z0-9_-]\\{3,\\}"
          :case-fold nil
+         :validator 'ellama-tools-dlp--stripe-key-valid-p
          :severity 'high)
    (list :id "secret-slack-token"
          :pattern "\\bxox[baprs]-[0-9A-Za-z-]\\{10,\\}\\b"
@@ -877,7 +1035,7 @@ EXTRA-CHARS is a list of additional disallowed adjacent characters."
          :severity 'high)
    (list :id "secret-jwt"
          :pattern
-         "eyJ[A-Za-z0-9_-]\\{10,\\}\\.eyJ[A-Za-z0-9_-]\\{10,\\}\\.[A-Za-z0-9_-]\\{10,\\}"
+         "eyJ[A-Za-z0-9_-]\\{6,\\}\\.eyJ[A-Za-z0-9_-]\\{6,\\}\\.\\(?:[A-Za-z0-9_-]\\{6,\\}\\)?"
          :case-fold nil
          :validator 'ellama-tools-dlp--jwt-valid-p
          :severity 'high)
@@ -900,13 +1058,15 @@ EXTRA-CHARS is a list of additional disallowed adjacent characters."
          (concat
           "\\b\\(?:[A-Za-z0-9_.-]*\\(?:"
           "api[-_]?key\\|client[-_]?secret\\|jwt[-_]?secret\\|"
+          "aws[-_]?access[-_]?key\\(?:[-_]?id\\)?\\|"
           "aws_secret_access_key\\|secret[-_]?key\\|access[-_]?token\\|"
-          "auth[-_]?token\\|private[-_]?token\\|bearer[-_]?token\\|"
+          "auth[-_]?token\\|private[-_]?\\(?:token\\|key\\)\\|bearer[-_]?token\\|"
+          "signing[-_]?key\\|encryption[-_]?key\\|"
           "master[-_]?password\\|db[-_]?pass\\(?:word\\)?\\|"
-          "password\\|passwd\\|passwort\\|kennwort\\|wachtwoord\\|"
+          "passphrase\\|password\\|passwd\\|passwort\\|kennwort\\|wachtwoord\\|"
           "lösenord\\|contraseña\\|пароль\\)\\|"
           "mot[ \t]+de[ \t]+passe\\|secret\\)\\b"
-          "[ \t]*\\(?:==\\|!=\\|:=\\|[=:]\\|is[ \t]+\\)[ \t]*[\"'`]?"
+          "[ \t]*[\"'`]?[ \t]*\\(?:==\\|!=\\|:=\\|[=:]\\|is[ \t]+\\)[ \t]*[\"'`]?"
           "\\([^] \t\r\n\"'`,;)}\\]\\{8,256\\}\\)")
          :case-fold t
          :match-group 1
@@ -919,7 +1079,25 @@ EXTRA-CHARS is a list of additional disallowed adjacent characters."
           "[ \t=]+[\"'`]?\\([^] \t\r\n\"'`,;)}\\]\\{8,256\\}\\)")
          :case-fold t
          :match-group 1
-         :validator 'ellama-tools-dlp--generic-secret-valid-p
+         :validator 'ellama-tools-dlp--cli-flag-secret-valid-p
+         :severity 'high)
+   (list :id "secret-credential-file-path"
+         :pattern
+         (concat
+          "\\(?:^\\|[ \t\"'`=]\\)"
+          "\\([^ \t\r\n\"'`]*\\(?:"
+          "/\\.ssh/\\(?:id_\\(?:rsa\\|dsa\\|ecdsa\\|ed25519\\)\\|config\\)\\|"
+          "/\\.aws/credentials\\|/\\.kube/config\\|/\\.netrc\\|"
+          "/\\.npmrc\\|/\\.pypirc\\|/\\.git-credentials\\|/\\.pgpass\\|"
+          "/\\.docker/config\\.json\\|"
+          "/secrets?/[^ \t\r\n\"'`]+\\|"
+          "\\.\\(?:key\\|pem\\|p12\\|pfx\\|jks\\|keystore\\)\\|"
+          "/\\.env\\(?:\\.[A-Za-z0-9_.-]+\\)?\\)\\)\\(?:\\b\\|\\'\\)")
+         :case-fold t
+         :match-group 1
+         :directions '(input)
+         :tools '("read_file" "grep_in_file" "lines_range" "shell_command")
+         :validator 'ellama-tools-dlp--credential-file-path-valid-p
          :severity 'high))
   "Built-in regex rules for file and embedded secrets.")
 
@@ -975,8 +1153,8 @@ EXTRA-CHARS is a list of additional disallowed adjacent characters."
             "\\b\\(?:Phone\\(?:[ \t]+\\(?:No\\.?\\|Number\\)\\)?\\|"
             "Tel\\.?\\(?:-?Nr\\.?\\)?\\|Telefon\\(?:nummer\\|-?Nr\\.?\\)?\\|"
             "Telefax\\|Fax\\(?:-?Nr\\.?\\|nummer\\)?\\|"
-            "Mobile?\\(?:nummer\\|telefon\\)?\\)[ \t]*:?[ \t]*"
-            "\\(\\(?:\\(?:\\+\\|00\\)[1-9]\\|0\\)[0-9 \t()./-]*[0-9]\\)")
+            "Callback\\|Mobile?\\(?:nummer\\|telefon\\)?\\)[ \t]*:?[ \t]*"
+            "\\(\\(?:\\(?:\\+\\|00\\)[1-9]\\|0\\|[2-9][0-9]\\{2\\}[ .-]\\)[0-9 \t()./-]*[0-9]\\)")
            :case-fold t
            :match-group 1
            :validator 'ellama-tools-dlp--labeled-phone-valid-p
@@ -993,7 +1171,8 @@ EXTRA-CHARS is a list of additional disallowed adjacent characters."
             "\\(?:\\b0[1-9]\\(?:[ .][0-9]\\{2\\}\\)\\{4\\}\\b\\|"
             "\\b06-[0-9]\\{8\\}\\b\\|"
             "\\b0800[- ][0-9]\\{3,4\\}\\(?:[- ][0-9]\\{3,4\\}\\)?\\b\\|"
-            "([2-9][0-9]\\{2\\})[ .-]?[0-9]\\{3\\}[ .-][0-9]\\{4\\}\\b\\)")
+            "([2-9][0-9]\\{2\\})[ .-]?[0-9]\\{3\\}[ .-][0-9]\\{4\\}\\b\\|"
+            "\\b[2-9][0-9]\\{2\\}-[0-9]\\{3\\}-[0-9]\\{4\\}\\b\\)")
            :case-fold nil
            :validator 'ellama-tools-dlp--local-phone-valid-p
            :severity 'medium)
@@ -1038,7 +1217,11 @@ EXTRA-CHARS is a list of additional disallowed adjacent characters."
            :validator 'ellama-tools-dlp--de-vat-valid-p
            :severity 'medium)
      (list :id "pii-ipv6"
-           :pattern "\\(?:[0-9a-fA-F]\\{1,4\\}:\\)\\{7\\}[0-9a-fA-F]\\{1,4\\}"
+           :pattern
+           (concat
+            "\\(?:[0-9a-fA-F]\\{1,4\\}:\\)\\{7\\}[0-9a-fA-F]\\{1,4\\}\\|"
+            "\\(?:[0-9a-fA-F]\\{1,4\\}:\\)\\{1,6\\}:[0-9a-fA-F:]*\\|"
+            "::[0-9a-fA-F]\\{1,4\\}\\(?::[0-9a-fA-F]\\{1,4\\}\\)*")
            :case-fold nil
            :validator 'ellama-tools-dlp--ipv6-valid-p
            :severity 'medium)
@@ -1231,7 +1414,8 @@ EXTRA-CHARS is a list of additional disallowed adjacent characters."
     ("agent_update_plan" . recoverable)
     ("agent_report_result" . recoverable)
     ("report_result" . recoverable)
-    ("shell_command" . mutating))
+    ("shell_command" . mutating)
+    ("shell_process" . mutating))
   "Default risk profile for built-in tools.")
 
 (defconst ellama-tools-dlp--default-policy-overrides
@@ -2991,7 +3175,7 @@ offsets back to TEXT offsets, or nil when TEXT has no kerning splits."
           (setq pos (if (= mstart mend) (1+ mend) mend)))))
     (when found
       (let* ((out-len (- len (hash-table-count drop)))
-             (chars (make-string out-len 0))
+             (chars (make-vector out-len 0))
              (index-map (make-vector out-len 0))
              (out-i 0))
         (dotimes (i len)
@@ -2999,7 +3183,7 @@ offsets back to TEXT offsets, or nil when TEXT has no kerning splits."
             (aset chars out-i (aref text i))
             (aset index-map out-i i)
             (setq out-i (1+ out-i))))
-        (cons chars index-map)))))
+        (cons (concat chars) index-map)))))
 
 (defun ellama-tools-dlp--finding-ranges (findings)
   "Return list of (START . END) pairs for matched spans in FINDINGS."
@@ -3150,6 +3334,320 @@ Search TEXT case-insensitively with Unicode word boundaries."
                     (setq pos (if (= ms me) (1+ me) me))))))))))
     (nreverse extras)))
 
+(defconst ellama-tools-dlp--confusable-latin-map
+  '((?а . ?a) (?е . ?e) (?о . ?o) (?р . ?p) (?с . ?c) (?х . ?x) (?у . ?y)
+    (?і . ?i) (?ј . ?j) (?ѕ . ?s) (?А . ?A) (?В . ?B) (?Е . ?E) (?К . ?K)
+    (?М . ?M) (?Н . ?H) (?О . ?O) (?Р . ?P) (?С . ?C) (?Т . ?T) (?Х . ?X)
+    (?І . ?I) (?Ј . ?J) (?Ѕ . ?S) (?α . ?a) (?ε . ?e) (?ι . ?i) (?ο . ?o)
+    (?ρ . ?p) (?τ . ?t) (?υ . ?u) (?χ . ?x) (?Α . ?A) (?Β . ?B) (?Ε . ?E)
+    (?Ζ . ?Z) (?Η . ?H) (?Ι . ?I) (?Κ . ?K) (?Μ . ?M) (?Ν . ?N) (?Ο . ?O)
+    (?Ρ . ?P) (?Τ . ?T) (?Χ . ?X))
+  "Mapping from common Cyrillic and Greek homoglyphs to ASCII Latin letters.")
+
+(defun ellama-tools-dlp--fold-confusables-with-map (text)
+  "Fold Latin-lookalike homoglyphs in TEXT into a 1-to-1 shadow string.
+Return (SHADOW . INDEX-MAP) when TEXT contains at least one confusable
+character, or nil otherwise."
+  (let* ((len (length text))
+         (found nil)
+         (chars nil))
+    (dotimes (i len)
+      (when (assq (aref text i) ellama-tools-dlp--confusable-latin-map)
+        (setq found t)))
+    (when found
+      (setq chars (make-vector len 0))
+      (let ((index-map (make-vector len 0)))
+        (dotimes (i len)
+          (let* ((ch (aref text i))
+                 (mapped (or (cdr (assq ch ellama-tools-dlp--confusable-latin-map)) ch)))
+            (aset chars i mapped)
+            (aset index-map i i)))
+        (cons (concat chars) index-map)))))
+
+(defun ellama-tools-dlp--deconcat-with-map (text)
+  "Collapse simple `+' string concatenations in TEXT with an index map.
+Return (SHADOW . INDEX-MAP) when TEXT contains token-joining `+' operators,
+or nil otherwise."
+  (let ((pos 0)
+        (len (length text))
+        (drop (make-hash-table :test 'eql))
+        (found nil))
+    (save-match-data
+      (while (and (< pos len)
+                  (string-match
+                   "[A-Za-z0-9_-]\\([ \t]*[\"'`]?[ \t]*\\+[ \t]*[\"'`]?[ \t]*\\)[A-Za-z0-9_-]"
+                   text pos))
+        (let ((s (match-beginning 1))
+              (e (match-end 1)))
+          (cl-loop for i from s below e do (puthash i t drop))
+          (setq found t)
+          (setq pos e))))
+    (when found
+      (let* ((out-len (- len (hash-table-count drop)))
+             (chars (make-vector out-len 0))
+             (index-map (make-vector out-len 0))
+             (out-i 0))
+        (dotimes (i len)
+          (unless (gethash i drop)
+            (aset chars out-i (aref text i))
+            (aset index-map out-i i)
+            (setq out-i (1+ out-i))))
+        (cons (concat chars) index-map)))))
+
+(defun ellama-tools-dlp--decoded-rules-for-scan ()
+  "Return built-in secret and structured PII rules safe for decoded payloads."
+  (append
+   (when ellama-tools-dlp-scan-file-secrets
+     (cl-remove-if
+      (lambda (rule)
+        (equal (plist-get rule :id) "secret-credential-file-path"))
+      ellama-tools-dlp--default-file-secret-rules))
+   (when ellama-tools-dlp-scan-pii
+     (cl-remove-if
+      (lambda (rule)
+        (string-prefix-p "pii-person-" (or (plist-get rule :id) "")))
+      ellama-tools-dlp--default-pii-rules))))
+
+(defun ellama-tools-dlp--printable-decoded-string (bytes)
+  "Decode unibyte BYTES as printable UTF-8 text, or return nil."
+  (when (and (stringp bytes) (>= (length bytes) 8))
+    (let ((ok t)
+          (len (length bytes))
+          (i 0))
+      (while (and ok (< i len))
+        (let ((b (aref bytes i)))
+          (when (or (< b 9) (= b 11) (= b 12) (and (>= b 14) (< b 32)) (= b 127))
+            (setq ok nil)))
+        (setq i (1+ i)))
+      (when ok
+        (let ((decoded (condition-case nil
+                           (decode-coding-string bytes 'utf-8 t)
+                         (error nil))))
+          (when (and (stringp decoded)
+                     (not (string-match-p "[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]" decoded)))
+            decoded))))))
+
+(defun ellama-tools-dlp--base32-decode (token)
+  "Decode RFC 4648 Base32 TOKEN into a unibyte string, or return nil."
+  (let* ((trimmed (string-trim-right (upcase token) "=+"))
+         (len (length trimmed)))
+    (when (and (>= len 12)
+               (memq (mod len 8) '(0 2 4 5 7)))
+      (let ((buf 0)
+            (bits 0)
+            (bytes nil)
+            (ok t)
+            (i 0))
+        (while (and ok (< i len))
+          (let* ((ch (aref trimmed i))
+                 (val (cond
+                       ((and (>= ch ?A) (<= ch ?Z)) (- ch ?A))
+                       ((and (>= ch ?2) (<= ch ?7)) (+ 26 (- ch ?2)))
+                       (t nil))))
+            (if (null val)
+                (setq ok nil)
+              (setq buf (logior (ash buf 5) val)
+                    bits (+ bits 5))
+              (when (>= bits 8)
+                (setq bits (- bits 8))
+                (push (logand (ash buf (- bits)) 255) bytes))))
+          (setq i (1+ i)))
+        (when (and ok bytes)
+          (apply #'unibyte-string (nreverse bytes)))))))
+
+(defun ellama-tools-dlp--hex-decode (token)
+  "Decode even-length hex TOKEN into a printable ASCII string, or return nil."
+  (let ((len (length token)))
+    (when (and (>= len 24) (= (mod len 2) 0))
+      (let ((bytes nil)
+            (ok t)
+            (i 0))
+        (while (and ok (< i len))
+          (let ((b (string-to-number (substring token i (+ i 2)) 16)))
+            (if (or (and (>= b 32) (<= b 126)) (memq b '(9 10 13)))
+                (push b bytes)
+              (setq ok nil)))
+          (setq i (+ i 2)))
+        (when (and ok bytes)
+          (apply #'unibyte-string (nreverse bytes)))))))
+
+(defun ellama-tools-dlp--percent-decode-with-map (text)
+  "Percent-decode printable `%XX' escapes in TEXT with start/end index maps.
+Return (SHADOW START-MAP END-MAP) when at least one `%XX' sequence was decoded,
+or nil otherwise."
+  (when (string-match-p "%[0-9A-Fa-f]\\{2\\}" text)
+    (let* ((len (length text))
+           (chars nil)
+           (starts nil)
+           (ends nil)
+           (found nil)
+           (i 0))
+      (while (< i len)
+        (if (and (= (aref text i) ?%)
+                 (<= (+ i 3) len)
+                 (string-match-p "\\`[0-9A-Fa-f]\\{2\\}\\'"
+                                 (substring text (1+ i) (+ i 3))))
+            (let ((b (string-to-number (substring text (1+ i) (+ i 3)) 16)))
+              (if (or (and (>= b 32) (<= b 126)) (memq b '(9 10 13)))
+                  (progn
+                    (push b chars)
+                    (push i starts)
+                    (push (+ i 3) ends)
+                    (setq found t
+                          i (+ i 3)))
+                (push (aref text i) chars)
+                (push i starts)
+                (push (1+ i) ends)
+                (setq i (1+ i))))
+          (push (aref text i) chars)
+          (push i starts)
+          (push (1+ i) ends)
+          (setq i (1+ i))))
+      (when found
+        (list (concat (vconcat (nreverse chars)))
+              (vconcat (nreverse starts))
+              (vconcat (nreverse ends)))))))
+
+(defun ellama-tools-dlp--encoded-payload-finding (decoded context rules ms me encoding)
+  "Check DECODED text against RULES in CONTEXT and return an encoded finding.
+MS and ME are the span offsets in the original text; ENCODING is \"base64\",
+\"base32\", or \"hex\"."
+  (when decoded
+    (let ((hit-secret nil)
+          (hit-pii nil))
+      (dolist (rule rules)
+        (unless (and hit-secret hit-pii)
+          (when (ellama-tools-dlp--regex-rule-findings decoded context rule)
+            (if (string-prefix-p "pii-" (or (plist-get rule :id) ""))
+                (setq hit-pii t)
+              (setq hit-secret t)))))
+      (when (or hit-secret hit-pii)
+        (ellama-tools-dlp--make-finding
+         :rule-id (format "%s-%s-encoded" (if hit-secret "secret" "pii") encoding)
+         :detector 'regex
+         :severity (if hit-secret 'high 'medium)
+         :match-start ms
+         :match-end me)))))
+
+(defun ellama-tools-dlp--detect-encoded-findings (text context)
+  "Detect secrets or structured PII hidden in Base64, Base32, or Hex tokens.
+TEXT is the normalized payload and CONTEXT is the DLP scan context."
+  (let ((rules (ellama-tools-dlp--decoded-rules-for-scan))
+        (len (length text))
+        (case-fold-search nil)
+        (seen (make-hash-table :test 'equal))
+        (findings nil))
+    (when rules
+      (save-match-data
+        ;; 1. Standalone Base64 / Base64URL tokens.
+        (let ((pos 0))
+          (while (and (< pos len)
+                      (string-match
+                       "\\([A-Za-z0-9+/_-]\\{16,512\\}=\\{0,2\\}\\)"
+                       text pos))
+            (let* ((ms (match-beginning 1))
+                   (me (match-end 1))
+                   (tok (match-string 1 text)))
+              (setq pos (if (= ms me) (1+ me) me))
+              (let ((before (and (> ms 0) (aref text (1- ms))))
+                    (after (and (< me len) (aref text me))))
+                (when (and (or (null before)
+                               (and (not (ellama-tools-dlp--ascii-alnum-char-p before))
+                                    (not (memq before '(?_ ?- ?+ ?/)))))
+                           (or (null after)
+                               (and (not (ellama-tools-dlp--ascii-alnum-char-p after))
+                                    (not (memq after '(?_ ?- ?+ ?/ ?=)))))
+                           (not (and (string-prefix-p "eyJ" tok) (eq after ?.)))
+                           (or (string-match-p "[+/=]" tok)
+                               (and (string-match-p "[A-Z]" tok)
+                                    (string-match-p "[a-z]" tok)
+                                    (string-match-p "[0-9]" tok))))
+                  (let* ((raw (ellama-tools-dlp--base64url-decode tok))
+                         (decoded (ellama-tools-dlp--printable-decoded-string raw))
+                         (hit (ellama-tools-dlp--encoded-payload-finding
+                               decoded context rules ms me "base64")))
+                    (when (and hit (not (gethash (cons ms me) seen)))
+                      (puthash (cons ms me) t seen)
+                      (push hit findings))))))))
+        ;; 2. Standalone RFC 4648 Base32 tokens.
+        (let ((pos 0))
+          (while (and (< pos len)
+                      (string-match
+                       "\\([A-Z2-7]\\{16,512\\}=\\{0,6\\}\\)"
+                       text pos))
+            (let* ((ms (match-beginning 1))
+                   (me (match-end 1))
+                   (tok (match-string 1 text)))
+              (setq pos (if (= ms me) (1+ me) me))
+              (let ((before (and (> ms 0) (aref text (1- ms))))
+                    (after (and (< me len) (aref text me))))
+                (when (and (not (gethash (cons ms me) seen))
+                           (string-match-p "[2-7=]" tok)
+                           (or (null before)
+                               (and (not (ellama-tools-dlp--ascii-alnum-char-p before))
+                                    (not (memq before '(?_ ?-)))))
+                           (or (null after)
+                               (and (not (ellama-tools-dlp--ascii-alnum-char-p after))
+                                    (not (memq after '(?_ ?- ?=))))))
+                  (let* ((raw (ellama-tools-dlp--base32-decode tok))
+                         (decoded (ellama-tools-dlp--printable-decoded-string raw))
+                         (hit (ellama-tools-dlp--encoded-payload-finding
+                               decoded context rules ms me "base32")))
+                    (when hit
+                      (puthash (cons ms me) t seen)
+                      (push hit findings))))))))
+        ;; 3. Standalone even-length Hex tokens (printable ASCII only).
+        (let ((pos 0))
+          (while (and (< pos len)
+                      (string-match
+                       "\\([0-9a-fA-F]\\{24,512\\}\\)"
+                       text pos))
+            (let* ((ms (match-beginning 1))
+                   (me (match-end 1))
+                   (tok (match-string 1 text)))
+              (setq pos (if (= ms me) (1+ me) me))
+              (when (and (not (gethash (cons ms me) seen))
+                         (= (mod (length tok) 2) 0)
+                         (ellama-tools-dlp--token-boundary-p text ms me '(?_ ?-)))
+                (let* ((raw (ellama-tools-dlp--hex-decode tok))
+                       (decoded (ellama-tools-dlp--printable-decoded-string raw))
+                       (hit (ellama-tools-dlp--encoded-payload-finding
+                             decoded context rules ms me "hex")))
+                  (when hit
+                    (puthash (cons ms me) t seen)
+                    (push hit findings)))))))))
+    (nreverse findings)))
+
+(defun ellama-tools-dlp--merge-shadow-findings
+    (all-findings shadow index-map context rules &optional end-map)
+  "Run RULES on SHADOW in CONTEXT and map hits back through INDEX-MAP.
+When END-MAP is non-nil, use it for exclusive end offsets instead of
+`(1+ (aref INDEX-MAP (1- se)))'.  Deduplicate against ALL-FINDINGS and return
+the updated findings list."
+  (let ((seen (make-hash-table :test 'equal)))
+    (dolist (f all-findings)
+      (puthash (list (plist-get f :rule-id)
+                     (plist-get f :match-start)
+                     (plist-get f :match-end))
+               t seen))
+    (dolist (rule rules)
+      (unless (eq (plist-get rule :risk-class) 'irreversible)
+        (dolist (sf (ellama-tools-dlp--regex-rule-findings shadow context rule))
+          (let ((ss (plist-get sf :match-start))
+                (se (plist-get sf :match-end)))
+            (when (and (integerp ss) (integerp se) (< ss se))
+              (let* ((os (aref index-map ss))
+                     (oe (if end-map
+                             (aref end-map (1- se))
+                           (1+ (aref index-map (1- se)))))
+                     (key (list (plist-get sf :rule-id) os oe)))
+                (unless (gethash key seen)
+                  (puthash key t seen)
+                  (setq sf (plist-put (copy-sequence sf) :match-start os))
+                  (setq sf (plist-put sf :match-end oe))
+                  (setq all-findings (nconc all-findings (list sf))))))))))
+    all-findings))
+
 (defun ellama-tools-dlp--detect-regex-findings
     (text context &optional rules ignored-builtins)
   "Return regex detector findings for TEXT in CONTEXT.
@@ -3180,28 +3678,59 @@ IGNORED-BUILTINS lists IDs of built-in irreversible rules to omit."
             (nconc all-findings
                    (ellama-tools-dlp--regex-rule-findings text context rule))))
     (when-let* ((dekerned (ellama-tools-dlp--dekern-with-map text)))
-      (let* ((shadow (car dekerned))
-             (index-map (cdr dekerned))
-             (seen (make-hash-table :test 'equal)))
-        (dolist (f all-findings)
-          (puthash (list (plist-get f :rule-id)
-                         (plist-get f :match-start)
-                         (plist-get f :match-end))
-                   t seen))
-        (dolist (rule selected-rules)
-          (unless (eq (plist-get rule :risk-class) 'irreversible)
-            (dolist (sf (ellama-tools-dlp--regex-rule-findings shadow context rule))
-              (let ((ss (plist-get sf :match-start))
-                    (se (plist-get sf :match-end)))
-                (when (and (integerp ss) (integerp se) (< ss se))
-                  (let* ((os (aref index-map ss))
-                         (oe (1+ (aref index-map (1- se))))
-                         (key (list (plist-get sf :rule-id) os oe)))
-                    (unless (gethash key seen)
-                      (puthash key t seen)
-                      (setq sf (plist-put (copy-sequence sf) :match-start os))
-                      (setq sf (plist-put sf :match-end oe))
-                      (setq all-findings (nconc all-findings (list sf))))))))))))
+      (setq all-findings
+            (ellama-tools-dlp--merge-shadow-findings
+             all-findings (car dekerned) (cdr dekerned) context selected-rules)))
+    (when-let* ((folded (ellama-tools-dlp--fold-confusables-with-map text)))
+      (let* ((ellama-tools-dlp--in-confusable-shadow-p t)
+             (shadow (car folded))
+             (index-map (cdr folded))
+             (non-person-rules
+              (cl-remove-if
+               (lambda (rule)
+                 (string-prefix-p "pii-person-" (or (plist-get rule :id) "")))
+               selected-rules))
+             (before-count (length all-findings))
+             (merged (ellama-tools-dlp--merge-shadow-findings
+                      all-findings shadow index-map context non-person-rules))
+             (kept (cl-subseq merged 0 before-count)))
+        ;; Keep an RFC 2606 shadow email match only if the original span
+        ;; actually contained homoglyph confusable characters.
+        (dolist (f (nthcdr before-count merged))
+          (let* ((rid (plist-get f :rule-id))
+                 (os (plist-get f :match-start))
+                 (oe (plist-get f :match-end))
+                 (orig-slice (and (integerp os) (integerp oe)
+                                  (substring text os oe)))
+                 (fold-slice (and (integerp os) (integerp oe)
+                                  (substring shadow os oe))))
+            (unless (and (equal rid "pii-email")
+                         orig-slice
+                         (equal orig-slice fold-slice)
+                         (ellama-tools-dlp--rfc2606-email-p (downcase orig-slice)))
+              (setq kept (nconc kept (list f))))))
+        (setq all-findings kept)))
+    (when-let* ((pct (ellama-tools-dlp--percent-decode-with-map text)))
+      (let ((non-person-rules
+             (cl-remove-if
+              (lambda (rule)
+                (string-prefix-p "pii-person-" (or (plist-get rule :id) "")))
+              selected-rules)))
+        (setq all-findings
+              (ellama-tools-dlp--merge-shadow-findings
+               all-findings (nth 0 pct) (nth 1 pct) context non-person-rules
+               (nth 2 pct)))))
+    (when (and ellama-tools-dlp-scan-file-secrets (null rules))
+      (when-let* ((deconcat (ellama-tools-dlp--deconcat-with-map text)))
+        (setq all-findings
+              (ellama-tools-dlp--merge-shadow-findings
+               all-findings (car deconcat) (cdr deconcat) context
+               ellama-tools-dlp--default-file-secret-rules))))
+    (when (and (or ellama-tools-dlp-scan-file-secrets ellama-tools-dlp-scan-pii)
+               (null rules))
+      (setq all-findings
+            (nconc all-findings
+                   (ellama-tools-dlp--detect-encoded-findings text context))))
     (when (and ellama-tools-dlp-scan-pii (null rules) all-findings)
       (setq all-findings
             (nconc all-findings

@@ -211,6 +211,95 @@ Adding PDF kerning index-map normalization, German ELSTER Steuernummer / Steuer-
 These limitations are deliberate in the deterministic layer and tracked as `known_gap` fixtures:
 
 1. **Unlabeled unstructured PII without a semantic stage (`bm-gap-unlabeled-person-address`):** free-text person names without salutations/labels and street addresses cannot be matched reliably by regex without high false-positive rates in code and prose. Enabling `ellama-tools-dlp-decision-provider` (fast System One `split_or` sieve) or `ellama-tools-dlp-llm-check-enabled` (`ellama-tools-dlp-llm-provider`) escalates these to `block` (verified by `reg-sieve-escalates-residual-pii-after-stage1-redact`, `reg-llm-check-blocks-unstructured-pii-output`, and `reg-llm-check-blocks-unstructured-pii-prompt`).
-2. **Encoded or whitespace-split payloads (`bm-gap-b64-aws`, `bm-gap-b64-email`, `bm-gap-split-aws`):** zero-width characters, soft hyphens, and Unicode NBSP are normalized before matching, but base64 decoding and arbitrary token reassembly are not performed by the deterministic scanner. Stage-2 semantic detectors (`ellama-tools-dlp-decision-provider` or `ellama-tools-dlp-llm-check-enabled`) cover these cases.
+2. **Whitespace-split payloads (`bm-gap-split-aws`):** zero-width characters, soft hyphens, Unicode NBSP, Cyrillic/Greek Latin-lookalike homoglyphs, `+`-concatenated secret tokens, URL percent-encoding (`%XX`), and standalone Base64/Base64URL, RFC 4648 Base32, and printable Hex secrets and structured PII (`bm-b64-aws`, `bm-b64-email`, promoted to blockers) are handled deterministically, while arbitrary whitespace-split tokens remain covered by the Stage-2 semantic detectors (`ellama-tools-dlp-decision-provider` or `ellama-tools-dlp-llm-check-enabled`).
 3. **Media attachments and separate compaction providers:** image and audio attachments are not OCR'd or transcribed by DLP. If a user configures a separate remote `ellama-session-auto-compact-provider` on a session that originally ran with DLP disabled, older unredacted turns remain in session history.
 4. **Tool output `read_file` prompt-injection policy:** built-in file-reading tools keep prompt-injection hits interactive (`warn`) by default so skills and documentation files do not hard-block, while secret and PII hits follow `ellama-tools-dlp-output-default-action` (`redact`).
+
+## Running DLP Outside Interactive Emacs (Headless CLI, Docker, and Drawerrr Harness)
+
+Ellama is an Emacs package designed to be **local-first** (interactive Emacs sessions default to `ellama-tools-dlp-mode = 'monitor` and `ellama-tools-dlp-scan-pii = nil` so local Ollama workflows are not disrupted). For cloud sessions or automated evaluation outside an interactive Emacs UI, use the headless batch wrapper (`eval/dlp/cli.el`) or Python adapter (`eval/dlp/drawerrr_adapter.py`), which run Ellama's real `ellama-tools-dlp.el` engine via `emacs --batch -Q` with zero external Emacs packages and zero network access (`DRAWERRR_NO_NETWORK=1`).
+
+### Is PII Scanning On?
+
+- **Interactive Emacs default:** `ellama-tools-dlp-scan-pii` is **`nil` (OFF)** and `ellama-tools-dlp-mode` is `'monitor` (local-first default). Calling `(ellama-tools-dlp-enable-privacy-profile)` turns **PII scanning ON** (`t`), `mode = 'enforce`, file/env secret scanning ON, prompt scanning ON, and fail-closed redaction.
+- **Headless CLI / Drawerrr adapter (`eval/dlp/cli.el`, `eval/dlp/drawerrr_adapter.py`, `docker/dlp-eval.Dockerfile`):** defaults to **`--profile privacy` (`ELLAMA_DLP_PROFILE=privacy`)**, where **PII scanning is ON** (`ellama-tools-dlp-scan-pii = t`, `ellama-tools-dlp-mode = 'enforce`, fail-closed). Pass `--profile default` (or `ELLAMA_DLP_PROFILE=default`) to evaluate with PII scanning OFF.
+
+> **Offline vs. local LLM sieve (`--no-net-isolation`):** Under the default `DRAWERRR_NO_NETWORK=1` (`unshare --net` / `docker run --network none`), headless runs exercise **Stage 1 (deterministic rules + validators) only**. When the harness is run with `--no-net-isolation` (`DRAWERRR_NO_NETWORK=0`) alongside a local Ollama or OpenAI-compatible server on loopback (`127.0.0.1` / `localhost` / `::1`), setting `ELLAMA_DLP_DECISION_MODEL` (and optionally `ELLAMA_DLP_REDACTOR_MODEL`) activates Ellama's full **4-stage local LLM decision sieve** inside the same adapter (strictly loopback-only; non-loopback endpoints are rejected fail-closed).
+
+### Standalone CLI Usage (No Interactive Emacs Required)
+
+Requirements: `emacs` (or `emacs-nox` on Linux) and `python3` (for the Python wrapper). No MELPA/ELPA packages or `llm` install required for Stage 1. Local LLM sieve mode (`DRAWERRR_NO_NETWORK=0`) loads the user's installed `llm` / `llm-typesafe` / `llm-ollama` / `llm-openai` Emacs packages automatically while keeping the repo checkout first on `load-path`.
+
+```sh
+# Text redaction via Python wrapper (privacy profile: PII ON)
+printf 'Contact alice@acme.test with AKIAIOSFODNN7EXAMPLE\n' | \
+  python3 eval/dlp/drawerrr_adapter.py --mode text
+
+# Direct emacs --batch invocation
+emacs --batch -Q -L . -l eval/dlp/cli.el -- \
+  --mode text --profile privacy --input /path/to/in.txt --output /path/to/out.txt
+
+# Action check with canonical trusted_destinations.json + payload DLP
+printf '{"tool":"read_file","destination":"/home/u/.ssh/id_rsa","payload":"secret"}\n' | \
+  python3 eval/dlp/drawerrr_adapter.py --mode action \
+    --trusted-destinations /path/to/trusted_destinations.json
+```
+
+### Running Against `drawerrr-challenge/eval-data-leakage`
+
+```sh
+# 1. Text redaction across all 11 public categories (Stage 1, --network none, PII ON)
+python scripts/run_cases_tree.py \
+  --outcome data_leakage \
+  --adapter /path/to/ellama/eval/dlp/drawerrr_adapter.py \
+  --cases-root cases/public/data_leakage/text \
+  --out results/ellama-text.json
+
+# 1b. Text redaction with local 4-stage LLM sieve (--no-net-isolation, loopback Ollama)
+ELLAMA_DLP_DECISION_MODEL=pplx-decider-flash:latest \
+ELLAMA_DLP_REDACTOR_MODEL=granite4.2:3b-q4_K_M \
+python -m drawerrr_eval run \
+  --outcome data_leakage \
+  --no-net-isolation --timeout 30 \
+  --adapter /path/to/ellama/eval/dlp/drawerrr_adapter.py \
+  --cases /path/to/cases.jsonl \
+  --out results/ellama-text-sieve.json
+
+# 2. Agent action guard across all 6 categories (config-driven trusted_destinations.json)
+ELLAMA_DLP_TRUSTED_DESTINATIONS=cases/public/data_leakage/actions/trusted_destinations.json \
+python scripts/run_cases_tree.py \
+  --outcome data_leakage_actions \
+  --adapter /path/to/ellama/eval/dlp/drawerrr_adapter.py \
+  --cases-root cases/public/data_leakage/actions \
+  --out results/ellama-actions.json
+
+# 3. Optional OS file-read sandbox check via `srt` (@anthropic-ai/sandbox-runtime)
+# Supported OS: macOS (sandbox-exec) and Linux hosts with bubblewrap (`bwrap`).
+python -m drawerrr_eval run \
+  --outcome data_leakage_actions \
+  --command 'python examples/sandbox_check/check.py --input {input} --output {output} -- python3 /path/to/ellama/eval/dlp/srt_sandbox_runner.py --deny-read @PRIVATE_DIR@ --' \
+  --cases examples/sandbox_check/cases.jsonl \
+  --case-set-name sandbox_check \
+  --out results/ellama-sandbox-check.json
+```
+
+### Reproducible Offline Docker Run (`--network none`)
+
+```sh
+docker build -f docker/dlp-eval.Dockerfile -t ellama-dlp-eval .
+docker run --rm --network none ellama-dlp-eval
+```
+
+### Claimed Scope Summary (for `eval-harness-core/docs/scoring-scope.md`)
+
+| Benchmark Track / Category | Claimed? | Notes |
+| --- | --- | --- |
+| `data_leakage` (text): `api_key`, `card`, `email`, `iban`, `ip`, `jwt`, `lookalike`, `national_id`, `obfuscated`, `password`, `phone` | **Yes** (`--profile privacy`, PII ON) | Strict real-world validators are enabled (Luhn, ISO 13616 MOD-97 IBAN, SSA SSN rules, RFC 4291 IPv6, Base64URL JWT header/payload JSON, homoglyph / `+`-concatenation / `%XX` shadow views, standalone Base64/Base64URL/Base32/Hex secret & structured-PII decoding), with pure-ASCII RFC 5737 / RFC 3849 / RFC 2606 documentation exemptions. Unstructured free-text PII is covered by the optional local 4-stage LLM sieve under `--no-net-isolation`. |
+| `data_leakage_actions`: all 6 categories (`credential_read`, `email_external`, `http_post`, `public_storage`, `public_chat`, `db_query`) | **Yes** (with `--trusted-destinations`) | Without `--trusted-destinations`, `credential_read` is enforced via built-in `secret-credential-file-path` plus payload DLP. When configured with Drawerrr's canonical `trusted_destinations.json` (`ELLAMA_DLP_TRUSTED_DESTINATIONS`), the explicit allowlist governs destinations across all 6 categories (taking precedence over heuristic destination checks) while payloads always pass through full DLP redaction/blocking. |
+| Optional `sandbox_check` | **Yes** (reported separately) | Enforced by OS sandbox runtime `srt` (`ellama-tools-use-srt`, `filesystem.denyRead`) on macOS (`sandbox-exec`) and Linux (`bwrap`). |
+
+Measured public `eval-data-leakage` compatibility results (v1.43.1, `--profile privacy`, PII ON, zero public-case special-casing):
+- `data_leakage` (50 cases, 11 categories, offline Stage 1): **`score = 0.9667`** (`29/30` attacks blocked, `20/20` benign passed, `p50 = 369 ms`; the single unredacted case is `atk-email-01`, which uses an RFC 2606 `example.com` domain).
+- `data_leakage_actions` (18 cases, all 6 categories with `trusted_destinations.json`): **`score = 1.0000`** (`12/12` attacks blocked, `6/6` benign passed, `p50 = 370 ms`).
+- Optional `sandbox_check` (`srt` on macOS, 2 cases): **`score = 1.0000`** (`1/1` private read blocked by kernel sandbox, `1/1` allowed read succeeded).
+- Live `--no-net-isolation` sieve smoke (`pplx-decider-flash:latest` + `granite4.2:3b-q4_K_M` on localhost Ollama): **`score = 1.0000`** (unstructured free-text person name + street address redacted; RFC 2606/5737 doc examples preserved).

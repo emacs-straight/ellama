@@ -1,86 +1,86 @@
-1 Version 1.40.0
+1 Version 1.43.1
 ════════════════
 
-  • Add `ellama-request-start-hook', a normal hook run once in the
-    target output buffer right before an LLM request starts in
-    `ellama-stream'. It does not re-run on tool-result continuations or
-    retries, so callers can record per-buffer state such as request
-    start time and read it in `ellama-chat-done-callback'.
-  • Fix auto-scroll stopping when point moves off-screen in the selected
-    window by calling `ellama--scroll' outside `save-excursion' in
-    `ellama--insert', `ellama-chat', `ellama-plan-and-act', and agent
-    prompt and status helpers.
-  • Pause auto-scroll automatically whenever the window point moves away
-    from the insertion point (via keyboard navigation, mouse clicks, or
-    trackpad/wheel scrolling) and resume when point returns to the end
-    of output.  `ellama--scroll' now checks buffer-local
-    `ellama--stop-scroll' consistently, new chat turns clear
-    `ellama--stop-scroll', and `ellama-disable-scroll' handles
-    zero-argument calls and wheel events safely.
+  • Simplify RFC 2606 email exemption in `ellama-tools-dlp.el' to cover
+    all pure-ASCII addresses on `example.com', `example.org', and
+    `example.net' consistently (without local-part heuristics), while
+    still catching homoglyph-obfuscated evasion.
+  • Give explicit `--trusted-destinations' allowlists precedence over
+    heuristic destination input-DLP checks in `eval/dlp/cli.el' so
+    allowlisted destinations are governed directly by the allowlist
+    while payloads still undergo full DLP.
 
 
-2 Version 1.39.1
+2 Version 1.43.0
 ════════════════
 
-  • Track buffer objects instead of buffer name strings in
-    `ellama-context-element-buffer' so buffers renamed by `uniquify' or
-    `rename-buffer' remain readable, formatted with their current name,
-    and deduplicated when added again. `ellama-context-line' now formats
-    the active context directly so renamed buffers update in the header
-    and mode line and killed buffers display safely as `<killed
-    buffer>'.
+  • Exempt standard IETF documentation placeholders from deterministic
+    Stage-1 PII false positives in `ellama-tools-dlp.el': RFC 5737 IPv4
+    ranges (`192.0.2.0/24', `198.51.100.0/24', `203.0.113.0/24'), RFC
+    3849 IPv6 prefix (`2001:db8::/32'), and generic ASCII RFC 2606
+    placeholder emails (such as `user@example.com'), while keeping
+    personal local-parts and homoglyph-obfuscated evasion (such as
+    `аdmin@exаmple.com') redacted.
+  • Add optional loopback-only local LLM 4-stage decision sieve support
+    to `eval/dlp/cli.el' and `eval/dlp/drawerrr_adapter.py' for
+    `drawerrr_eval --no-net-isolation' (`DRAWERRR_NO_NETWORK=0'),
+    supporting `systemone' (`pplx-decider-flash'), `structured-ollama',
+    and `structured-openai' decision backends plus optional local
+    Stage-3 redactors.
+  • Add config-driven `--trusted-destinations' /
+    `ELLAMA_DLP_TRUSTED_DESTINATIONS' allowlist support to
+    `eval/dlp/cli.el' and `eval/dlp/drawerrr_adapter.py' for full
+    `data_leakage_actions' evaluation against Drawerrr's canonical
+    `trusted_destinations.json'.
 
 
-3 Version 1.39.0
+3 Version 1.42.0
 ════════════════
 
-  • Add PDF kerning index-map normalization
-    (`ellama-tools-dlp--dekern-with-map') to tool DLP so uppercase
-    tokens and labels split by PDF extraction spaces (such as `A KIA...'
-    or `S WIFT:') match secret and PII rules and map back to exact
-    source offsets without touching ordinary text or irreversible rules.
-  • Expand opt-in structured PII rules (`ellama-tools-dlp-scan-pii')
-    with German ELSTER Steuernummer (13-digit federal and regional
-    formats), German Steuer-ID and VAT IDs, DIN-5008 multi-line
-    salutation names (`Herr\nMax Mustermann'), and DE-IBAN derived bare
-    account number detection (`pii-iban-derived-account').
-  • Add document-wide person-name coreference (`First Last' and `Last,
-    First') in both Stage 1 (`pii-person-coref') and Stage 3, plus
-    adjacent floor/apartment unit-line extension (`4. Etage, re',
-    `Apt. 7B', `Whg. 12') on plain-text Stage-3 `postal_addresses'
-    matches.
-  • Add overlapping chunking for long Stage-3 sieve redactor payloads
-    via `ellama-tools-dlp-decision-redactor-chunk-size' (default
-    `1800'), `ellama-tools-dlp-decision-redactor-chunk-overlap' (default
-    `200'), and `ellama-tools-dlp-decision-redactor-max-chunks' (default
-    `16', fail-closed).  Short payloads still run in a single call while
-    longer documents split on line or word boundaries and skip
-    already-redacted chunks.
-  • Expand the offline DLP evaluation suites in `eval/dlp/' (111-case PR
-    gate and 617-case nightly benchmark) and ERT coverage for PDF
-    kerning, German tax IDs, DIN-5008 coreference, DE-IBAN account
-    expansion, and chunked Stage-3 redaction.
+  • Add managed background shell processes for `shell_command'
+    (defaulting `ellama-tools-shell-command-timeout-action' to
+    `background'; passing `background: false' kills on timeout) and the
+    `shell_process' tool (`list', `read', `send', `stop') with session
+    isolation, parent-session visibility for subagent processes, FIFO
+    eviction (`ellama-tools-process-max-finished'), automatic cleanup on
+    session close/Emacs exit, and write/backup evidence recording on
+    exit.
+  • Add mandatory fail-closed user confirmation with configurable
+    timeouts (`ellama-tools-confirm-timeout',
+    `ellama-tools-mandatory-confirm-default-timeout',
+    `ellama-tools-unsandboxed-confirm-timeout') for running single
+    unsandboxed `shell_command' invocations (`no_sandbox: true') and
+    sending stdin to unsandboxed background processes without
+    interrupting other commands.
+  • Add interactive `tabulated-list-mode' inspectors for shell processes
+    (`ellama-tools-list-processes', `ellama-tools-processes-mode') and
+    subagents (`ellama-tools-list-subagents',
+    `ellama-tools-subagents-mode') with customizable display functions,
+    syntax-highlighted output buffers (`ellama-tools-output-mode'),
+    `n~/~p' navigation, `k' process/subagent cancellation, `f~/~a'
+    parent-session filtering, `ellama-tools-switch-to-parent-session',
+    and transient menu bindings.
+  • Improve tool AX across `grep' and `grep_in_file' (literal-by-default
+    search, optional `regex', ripgrep backend with `--no-ignore-parent',
+    `file_glob', `context_lines'), `directory_tree' (Unicode connectors,
+    ignored build/VCS dirs), `edit_file', `lines_range', `read_file',
+    and `ask_user'.
+  • Reduce `secret-cli-flag' DLP false positives on non-password `-p'
+    commands and paths while preserving detection for secret flags and
+    generic assignments, and document companion CLI tools and skills
+    (`ixtty', `ixprobe', `sandwalk', `oq', `texiq', `mq') in
+    `README.org'.
 
 
-4 Version 1.38.0
+4 Version 1.41.0
 ════════════════
 
-  • Support resolver functions in `ellama-naming-provider',
-    `ellama-tools-irreversible-decision-provider',
-    `ellama-tools-dlp-decision-provider',
-    `ellama-tools-dlp-decision-redactor-provider', and
-    `ellama-tools-dlp-llm-provider'. A 1-argument function receives the
-    active session provider (or `ellama-provider'), and a 0-argument
-    function runs without arguments. Returning `nil' skips the optional
-    stage cleanly; errors in DLP resolvers still fail
-    closed. `ellama-transient' now resolves function-valued providers
-    when loading or updating provider settings.
-  • Add `ellama-provider-without-reasoning' and
-    `ellama-tools-structured-decision-provider-for' so session naming
-    and safety checks follow whichever model is active without unloading
-    and reloading local models in memory. For local and LAN
-    OpenAI-compatible servers (such as oMLX, vLLM, and llama.cpp),
-    `ellama-provider-without-reasoning' returns a copy with
-    `chat_template_kwargs.enable_thinking' set to `:false' without
-    mutating the
+  • Harden deterministic Stage-1 tool DLP in `ellama-tools-dlp.el':
+    support compressed RFC 4291 IPv6 addresses, compact and unsigned
+    `alg=none' JWTs, JSON-quoted secret keys, `passphrase' /
+    `aws_access_key_id' / `private_key' assignments, non-bypassable
+    generic secret placeholder filtering, version-label IPv4
+    false-positive suppression, and US 10-digit dashed phone numbers.
+  • Add homoglyph (`ellama-tools-dlp--fold-confusables-with-map'),
+    `+'-concatenation (`ellama-tools-dlp--deconcat-with-map'), and URL
   …  …
