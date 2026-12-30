@@ -1,4 +1,41 @@
-1 Version 1.43.1
+1 Version 1.44.0
+════════════════
+
+  • Honor `ellama-tools-confirm-timeout' across all DLP warn,
+    strong-warn, audit-sink-failure, and outbound prompt warn prompts;
+    fail closed cleanly on minibuffer collisions instead of dropping
+    async callbacks, and map explicit `C-g' to `block' while timeouts
+    auto-redact.
+  • Add `redact' option to `ellama-tools-dlp-output-warn-behavior' and
+    redact CRLF, zero-width, and NFKC inputs cleanly against
+    `:prepared-text' instead of blocking unnecessarily.
+  • Harden oversized-payload DLP truncation across all directions: scan
+    oversized tool outputs with a pre-lookahead budget window (clipping
+    redactions strictly to the original budget without saving raw
+    overflow files to `/tmp'), apply a trailing guard-margin truncation
+    guard (preserving valid JSON strings, including `\uXXXX' and UTF-16
+    surrogate pairs) for Layer-2 output fallbacks, run Stage-2
+    decision-sieve checks on safe truncated residuals, and enforce
+    fail-closed truncation guards for `input' and `prompt' scans.
+  • Detect split PEM private keys across heads (`BEGIN' without `END'),
+    tails (`END' without `BEGIN', including unpadded and 4-char padded
+    final base64 lines), and pure middle continuations (via
+    `:pem-open-before' context in `lines_range' and `shell_process'),
+    handling raw LF/CRLF and JSON-escaped newlines.
+  • Add secondary source-file secret fragment detection for
+    `shell_command', `shell_process', `lines_range', and `grep_in_file'
+    outputs with linear-time run-edge and strided anchor matching,
+    strict local regular-file bounds, and JSON-escaped needle support.
+  • Harden Stage-1 secret detection with decoded `env-exact' / custom
+    regex scanning, adjacent quoted literal deconcatenation, finding
+    deduplication, and a narrowed `secret-cli-flag' `-p' allowlist with
+    multiline/backtick segment parsing.
+  • Stop foreground and background `shell_command' processes
+    synchronously and silently on `kill-emacs-hook' without firing
+    sentinel or waiter callbacks.
+
+
+2 Version 1.43.1
 ════════════════
 
   • Simplify RFC 2606 email exemption in `ellama-tools-dlp.el' to cover
@@ -11,7 +48,7 @@
     while payloads still undergo full DLP.
 
 
-2 Version 1.43.0
+3 Version 1.43.0
 ════════════════
 
   • Exempt standard IETF documentation placeholders from deterministic
@@ -34,7 +71,7 @@
     `trusted_destinations.json'.
 
 
-3 Version 1.42.0
+4 Version 1.42.0
 ════════════════
 
   • Add managed background shell processes for `shell_command'
@@ -43,44 +80,5 @@
     `shell_process' tool (`list', `read', `send', `stop') with session
     isolation, parent-session visibility for subagent processes, FIFO
     eviction (`ellama-tools-process-max-finished'), automatic cleanup on
-    session close/Emacs exit, and write/backup evidence recording on
-    exit.
-  • Add mandatory fail-closed user confirmation with configurable
-    timeouts (`ellama-tools-confirm-timeout',
-    `ellama-tools-mandatory-confirm-default-timeout',
-    `ellama-tools-unsandboxed-confirm-timeout') for running single
-    unsandboxed `shell_command' invocations (`no_sandbox: true') and
-    sending stdin to unsandboxed background processes without
-    interrupting other commands.
-  • Add interactive `tabulated-list-mode' inspectors for shell processes
-    (`ellama-tools-list-processes', `ellama-tools-processes-mode') and
-    subagents (`ellama-tools-list-subagents',
-    `ellama-tools-subagents-mode') with customizable display functions,
-    syntax-highlighted output buffers (`ellama-tools-output-mode'),
-    `n~/~p' navigation, `k' process/subagent cancellation, `f~/~a'
-    parent-session filtering, `ellama-tools-switch-to-parent-session',
-    and transient menu bindings.
-  • Improve tool AX across `grep' and `grep_in_file' (literal-by-default
-    search, optional `regex', ripgrep backend with `--no-ignore-parent',
-    `file_glob', `context_lines'), `directory_tree' (Unicode connectors,
-    ignored build/VCS dirs), `edit_file', `lines_range', `read_file',
-    and `ask_user'.
-  • Reduce `secret-cli-flag' DLP false positives on non-password `-p'
-    commands and paths while preserving detection for secret flags and
-    generic assignments, and document companion CLI tools and skills
-    (`ixtty', `ixprobe', `sandwalk', `oq', `texiq', `mq') in
-    `README.org'.
-
-
-4 Version 1.41.0
-════════════════
-
-  • Harden deterministic Stage-1 tool DLP in `ellama-tools-dlp.el':
-    support compressed RFC 4291 IPv6 addresses, compact and unsigned
-    `alg=none' JWTs, JSON-quoted secret keys, `passphrase' /
-    `aws_access_key_id' / `private_key' assignments, non-bypassable
-    generic secret placeholder filtering, version-label IPv4
-    false-positive suppression, and US 10-digit dashed phone numbers.
-  • Add homoglyph (`ellama-tools-dlp--fold-confusables-with-map'),
-    `+'-concatenation (`ellama-tools-dlp--deconcat-with-map'), and URL
+    session close/Emacs exit, and write/backup evidence
   …  …
