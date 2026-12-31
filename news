@@ -1,4 +1,45 @@
-1 Version 1.44.0
+1 Version 1.44.2
+════════════════
+
+  • Declare `ellama-blueprint-select' and require `ellama-blueprint' in
+    `ellama-community-prompts-select-blueprint' to fix native-compiler
+    warnings and missing-function errors when package autoloads are
+    absent.
+
+
+2 Version 1.44.1
+════════════════
+
+  • Replace JSON wire-level patching in `ellama-tools-dlp.el' with
+    AST-based scanning for complete JSON payloads: parse RFC 8259 JSON
+    before text normalization, scan decoded string leaves, object
+    key-value pairs, and 7+ digit numeric values (including nested JSON
+    strings up to depth 3 and cross-leaf prompt-injection and PII
+    coreference checks), and re-serialize valid multibyte UTF-8 JSON
+    while preserving formatting and disambiguating colliding redacted
+    keys. Containers nested deeper than 48 levels or truncated/malformed
+    JSON prefixes fall back to plain-text scanning with isolated
+    string-level partial PEM checks.
+  • Eliminate quadratic regex backtracking in `ellama-tools-dlp.el'
+    across secret, PII, prompt-injection, credential-path,
+    destructive-command, and PEM private-key rules, add fast
+    literal/regexp prefilters and cached NFKC normalization, and isolate
+    malformed custom regex rules and symbol rule IDs so invalid rules
+    cannot break scanning.
+  • Fix subprocess output loss and false timeouts in
+    `ellama-tools--call-command-with-timeout' by using a pipe
+    connection, passing `JUST-THIS-ONE' to `accept-process-output' so
+    noisy background processes cannot starve sentinel delivery, and
+    draining buffered output after process exit. Reuse precomputed JSON
+    AST redactions on `warn'-to-`redact' paths in `ellama-tools.el'.
+  • Add Layer-1 invariant tests in
+    `tests/test-ellama-tools-dlp-invariants.el' covering all built-in
+    DLP rules, seeded nested JSON AST fuzzing, NFKC delimiter
+    collisions, structural ReDoS lint, rule-schema fault injection, and
+    large-container batch triage parity.
+
+
+3 Version 1.44.0
 ════════════════
 
   • Honor `ellama-tools-confirm-timeout' across all DLP warn,
@@ -35,50 +76,10 @@
     sentinel or waiter callbacks.
 
 
-2 Version 1.43.1
+4 Version 1.43.1
 ════════════════
 
   • Simplify RFC 2606 email exemption in `ellama-tools-dlp.el' to cover
     all pure-ASCII addresses on `example.com', `example.org', and
-    `example.net' consistently (without local-part heuristics), while
-    still catching homoglyph-obfuscated evasion.
-  • Give explicit `--trusted-destinations' allowlists precedence over
-    heuristic destination input-DLP checks in `eval/dlp/cli.el' so
-    allowlisted destinations are governed directly by the allowlist
-    while payloads still undergo full DLP.
-
-
-3 Version 1.43.0
-════════════════
-
-  • Exempt standard IETF documentation placeholders from deterministic
-    Stage-1 PII false positives in `ellama-tools-dlp.el': RFC 5737 IPv4
-    ranges (`192.0.2.0/24', `198.51.100.0/24', `203.0.113.0/24'), RFC
-    3849 IPv6 prefix (`2001:db8::/32'), and generic ASCII RFC 2606
-    placeholder emails (such as `user@example.com'), while keeping
-    personal local-parts and homoglyph-obfuscated evasion (such as
-    `аdmin@exаmple.com') redacted.
-  • Add optional loopback-only local LLM 4-stage decision sieve support
-    to `eval/dlp/cli.el' and `eval/dlp/drawerrr_adapter.py' for
-    `drawerrr_eval --no-net-isolation' (`DRAWERRR_NO_NETWORK=0'),
-    supporting `systemone' (`pplx-decider-flash'), `structured-ollama',
-    and `structured-openai' decision backends plus optional local
-    Stage-3 redactors.
-  • Add config-driven `--trusted-destinations' /
-    `ELLAMA_DLP_TRUSTED_DESTINATIONS' allowlist support to
-    `eval/dlp/cli.el' and `eval/dlp/drawerrr_adapter.py' for full
-    `data_leakage_actions' evaluation against Drawerrr's canonical
-    `trusted_destinations.json'.
-
-
-4 Version 1.42.0
-════════════════
-
-  • Add managed background shell processes for `shell_command'
-    (defaulting `ellama-tools-shell-command-timeout-action' to
-    `background'; passing `background: false' kills on timeout) and the
-    `shell_process' tool (`list', `read', `send', `stop') with session
-    isolation, parent-session visibility for subagent processes, FIFO
-    eviction (`ellama-tools-process-max-finished'), automatic cleanup on
-    session close/Emacs exit, and write/backup evidence
+    `example.net'
   …  …
