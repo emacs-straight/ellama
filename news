@@ -1,4 +1,20 @@
-1 Version 1.44.2
+1 Version 1.44.3
+════════════════
+
+  • Quiet `Makefile' test and check output by default: enable
+    `ert-quiet' in ERT targets (keeping `make test-detailed' and
+    `ERT_QUIET=nil' for per-test pass lines), hide Make recipe echoing
+    unless `V=1', suppress `Indenting region...'  messages in
+    `format-elisp' while saving only modified buffers, and print
+    single-line `OK' summaries from `scripts/check-*.sh' while keeping
+    full backtraces and failure details on errors.
+  • Harden `scripts/check-transient-dup-keys.sh' and
+    `scripts/check-copyright.sh' by anchoring duplicate-menu detection
+    to `^=== ~ and scanning FSF headers in a single ~awk' call to avoid
+    `SIGPIPE' under `pipefail'.
+
+
+2 Version 1.44.2
 ════════════════
 
   • Declare `ellama-blueprint-select' and require `ellama-blueprint' in
@@ -7,7 +23,7 @@
     absent.
 
 
-2 Version 1.44.1
+3 Version 1.44.1
 ════════════════
 
   • Replace JSON wire-level patching in `ellama-tools-dlp.el' with
@@ -39,7 +55,7 @@
     large-container batch triage parity.
 
 
-3 Version 1.44.0
+4 Version 1.44.0
 ════════════════
 
   • Honor `ellama-tools-confirm-timeout' across all DLP warn,
@@ -65,21 +81,5 @@
     handling raw LF/CRLF and JSON-escaped newlines.
   • Add secondary source-file secret fragment detection for
     `shell_command', `shell_process', `lines_range', and `grep_in_file'
-    outputs with linear-time run-edge and strided anchor matching,
-    strict local regular-file bounds, and JSON-escaped needle support.
-  • Harden Stage-1 secret detection with decoded `env-exact' / custom
-    regex scanning, adjacent quoted literal deconcatenation, finding
-    deduplication, and a narrowed `secret-cli-flag' `-p' allowlist with
-    multiline/backtick segment parsing.
-  • Stop foreground and background `shell_command' processes
-    synchronously and silently on `kill-emacs-hook' without firing
-    sentinel or waiter callbacks.
-
-
-4 Version 1.43.1
-════════════════
-
-  • Simplify RFC 2606 email exemption in `ellama-tools-dlp.el' to cover
-    all pure-ASCII addresses on `example.com', `example.org', and
-    `example.net'
+    outputs with linear-time
   …  …
