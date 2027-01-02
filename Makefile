@@ -1,6 +1,6 @@
 # Makefile for ellama project
 
-.PHONY: build test test-detailed test-dlp-invariants test-integration test-srt-integration docker-build-srt-parity test-srt-integration-linux check-compile-warnings checkdocs manual format-elisp install-git-hooks refill-news refill-readme check-elisp check-readme check-news check-custom-variables check-commands check-transient-dup-keys check-copyright gate-dlp eval-dlp-benchmark
+.PHONY: build test test-detailed test-dlp-invariants test-integration test-srt-integration docker-build-srt-parity test-srt-integration-linux check-compile-warnings checkdocs manual format-elisp install-git-hooks refill-news refill-readme check-elisp check-readme check-news check-custom-variables check-commands check-transient-dup-keys check-copyright check-ast gate-dlp eval-dlp-benchmark
 
 SRT_PARITY_DOCKER_IMAGE ?= ellama-srt-parity:latest
 SRT_PARITY_DOCKERFILE ?= docker/srt-parity-linux.Dockerfile
@@ -11,6 +11,8 @@ SRT_PARITY_DOCKER_RUN_FLAGS ?= --rm --privileged
 V ?= 0
 Q := $(if $(filter 1,$(V)),,@)
 ERT_QUIET ?= t
+AST_GREP_FILES ?= .
+AST_GREP_MIN_SEVERITY ?= off
 
 # Emacs uses TMPDIR while loading Org.  When a sandboxed caller inherits a
 # stale temporary directory, fall back to the system temp root for all recipes.
@@ -148,6 +150,9 @@ refill-readme:
 	$(Q)emacs -batch --eval $(subst FILE,./README.org,$(refill-org))
 
 check-elisp: format-elisp build test check-compile-warnings checkdocs check-transient-dup-keys check-copyright
+	$(Q)if command -v ast-grep >/dev/null 2>&1; then \
+		$(MAKE) --no-print-directory check-ast AST_GREP_MIN_SEVERITY=error; \
+	fi
 
 check-readme: refill-readme manual check-custom-variables check-commands
 
@@ -164,6 +169,11 @@ check-transient-dup-keys:
 
 check-copyright:
 	$(Q)./scripts/check-copyright.sh
+
+check-ast:
+	$(Q)./scripts/ensure-ast-grep-grammars.sh --langs elisp
+	$(Q)ast-grep test --custom-languages allow --skip-snapshot-tests
+	$(Q)ast-grep scan --custom-languages allow --report-style medium --min-severity $(AST_GREP_MIN_SEVERITY) -- $(AST_GREP_FILES)
 
 gate-dlp:
 	python3 eval/dlp/run.py --suite gate
